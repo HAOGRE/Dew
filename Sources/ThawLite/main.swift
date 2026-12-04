@@ -17,8 +17,12 @@ final class Controller: NSObject, NSApplicationDelegate {
     private let doorView = NSImageView()
     /// 看不见的补位项。macOS 27 上每项不能超过半个屏幕宽（见 fillerWidths），
     /// 4 项能覆盖最宽屏幕不超过最窄屏幕约两倍的多显示器组合。
-    /// 项数不能运行时再加：后加的项会排到最左边，不和门挨着。每项展开时占约 4pt，所以也不宜更多。
-    private let fillers = (0 ..< 4).map { _ in NSStatusBar.system.statusItem(withLength: 0) }
+    /// 展开时每项也占一个图标间距那么宽（间距 16 时 4 项就是门左边 64 点的空隙），所以只留当前屏幕用得着的
+    /// （单屏 2 项），其余的摘掉，见 trimFillers。启动时 4 项都建：用过的名字系统记得位置，
+    /// 摘掉后再用原名字新建，会回到原来的位置（实测）；从没建过的名字才会排到最左边。
+    private var fillers = (0 ..< 4).map { _ in NSStatusBar.system.statusItem(withLength: 0) }
+    private static let maxFillers = 4
+    private var layoutName = ""
     private let defaults = UserDefaults.standard
     private var isHidden = false
     private var autoHideTask: Task<Void, Never>?
@@ -32,6 +36,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var dropMonitor: Any?
     private var flagMonitors: [Any] = []
     private var arranging = false
+    /// 刚 ⌘ 拖过图标：下一次收起（不管是点门还是自动收起）要检查一遍摆得对不对，不对就提示。
+    /// 只在点门时检查的话，开着「用完自动收起」（默认）就永远没有提示，图标没藏住也不知道为什么。
+    private var needsArrangeCheck = false
+    private var edgeTask: Task<Void, Never>?
     private var clickMonitor: Any?
     private var outsideClickTask: Task<Void, Never>?
     private var catcherTask: Task<Void, Never>?
@@ -83,10 +91,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 所以改变项数时，要改 layout，让所有名字一起换新。
         // layoutGeneration 是「修复隐藏区」用的：整组换新名字重建，见 rebuildLayout。
         let generation = defaults.integer(forKey: "layoutGeneration")
-        let layout = generation == 0 ? "ThawLite.v4" : "ThawLite.v4.r\(generation)"
-        toggle.autosaveName = "\(layout).Door"
+        layoutName = generation == 0 ? "ThawLite.v4" : "ThawLite.v4.r\(generation)"
+        toggle.autosaveName = "\(layoutName).Door"
         for (index, filler) in fillers.enumerated() {
-            filler.autosaveName = "\(layout).Filler\(index)"
+            filler.autosaveName = "\(layoutName).Filler\(index)"
         }
 
         if let button = toggle.button {
@@ -107,15 +115,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 收起时补位项撑满了门左边的空白。在上面按下鼠标，macOS 27 会画一整段胶囊高亮：
         // 这是系统画的，按钮透明、禁用、窗口透明都去不掉（实测）。
         // 所以让这片空白有意义：点它就展开被隐藏的图标，图标正好滑进这片位置。
-        for button in fillers.compactMap(\.button) {
-            button.target = self
-            button.action = #selector(hiddenAreaClicked)
-            // 和门一样按下就响应：图标马上开始滑进来，胶囊高亮也跟着补位项一起缩走。
-            button.sendAction(on: .leftMouseDown)
-            (button.cell as? NSButtonCell)?.highlightsBy = []
-            button.alphaValue = 0
-            button.setAccessibilityElement(false)
-        }
+        fillers.forEach(configure(filler:))
 
         // 第一次运行时，把正在运行的 app 都记为"见过"。
         let isFirstRun = defaults.stringArray(forKey: "seenApps") == nil
@@ -169,11 +169,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if let window = toggle.button?.window {
             NotificationCenter.default.addObserver(self, selector: #selector(doorMoved), name: NSWindow.didMoveNotification, object: window)
         }
-        for window in fillers.compactMap(\.button?.window) {
-            NotificationCenter.default.addObserver(self, selector: #selector(fillerMoved), name: NSWindow.didMoveNotification, object: window)
-            NotificationCenter.default.addObserver(self, selector: #selector(fillerMoved), name: NSWindow.didResizeNotification, object: window)
-            NotificationCenter.default.addObserver(self, selector: #selector(fillerMoved), name: NSWindow.didChangeOcclusionStateNotification, object: window)
-        }
+        fillers.forEach(observe(filler:))
         for monitor in [
             // 按着键拖出菜单栏时只有 dragged / up，没有 moved。
             NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .leftMouseUp]) { [weak self] _ in
@@ -192,20 +188,22 @@ final class Controller: NSObject, NSApplicationDelegate {
                 if self.isHidden { self.show() }
             }
         }
-        // 整理完（⌘ 拖完松手），图标可能被拖到了左边界的左边：重建左边界，让它还是在所有图标的最左边，
-        // 否则点那个图标会被当成「点在抽屉外面」而收起。
-        // 按住 ⌘ 时两个透明窗口都让开：⌘ 拖门、⌘ 拖图标要按到真正的状态栏项上。
+        // 按住 ⌘ 时三个透明窗口都让开：⌘ 拖门、⌘ 拖图标要按到真正的状态栏项上。
         for monitor in [NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] _ in
             MainActor.assumeIsolated { self?.modifiersChanged() }
         }, NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
             self?.modifiersChanged()
             return event
         }] { if let monitor { flagMonitors.append(monitor) } }
+        // 整理完（⌘ 拖完松手），图标可能被拖到了左边界的左边：重建左边界，让它还是在所有图标的最左边，
+        // 否则点那个图标会被当成「点在抽屉外面」而收起。
         dropMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseUp) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self, self.arranging else { return }
                 self.arranging = false
-                Task { [weak self] in
+                self.needsArrangeCheck = true
+                self.edgeTask?.cancel()
+                self.edgeTask = Task { [weak self] in
                     try? await Task.sleep(for: .milliseconds(600)) // 等系统把图标放好
                     self?.makeEdge()
                 }
@@ -234,6 +232,74 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     // MARK: 边界情况
+
+    private static let fillerNotifications: [Notification.Name] = [
+        NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeOcclusionStateNotification,
+    ]
+
+    private func configure(filler: NSStatusItem) {
+        guard let button = filler.button else { return }
+        button.target = self
+        button.action = #selector(hiddenAreaClicked)
+        // 和门一样按下就响应：图标马上开始滑进来。
+        button.sendAction(on: .leftMouseDown)
+        (button.cell as? NSButtonCell)?.highlightsBy = []
+        button.alphaValue = 0
+        button.setAccessibilityElement(false)
+    }
+
+    private func observe(filler: NSStatusItem) {
+        guard let window = filler.button?.window else { return }
+        for name in Self.fillerNotifications {
+            NotificationCenter.default.addObserver(self, selector: #selector(fillerMoved), name: name, object: window)
+        }
+    }
+
+    /// 当前这几块屏幕要几个补位项：按每块屏幕的大致空余空间（扣掉刘海和右边约 200 点的图标）算一遍宽度，
+    /// 用到几项就要几项，至少 2 项（紧挨门的一项加一项放不下的，见 fillerWidths）。单屏是 2 项。
+    private func neededFillerCount() -> Int {
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return fillers.count }
+        let free = screens.map { screen in
+            screen.frame.width - 200 - (screen.auxiliaryTopRightArea.map { $0.minX - screen.frame.minX } ?? 0)
+        }
+        let widths = Self.fillerWidths(freeSpaces: free, narrowestScreen: screens.map(\.frame.width).min() ?? 0,
+                                       count: Self.maxFillers, itemPadding: itemPadding())
+        return min(Self.maxFillers, max(2, widths.filter { $0 > 0 }.count))
+    }
+
+    /// 摘掉用不着的补位项（名字最大的先摘：整组新建时它们在最外侧）。只在展开、位置排好时调用。
+    /// 摘了就要重新认补位项那串，返回 true。
+    private func trimFillers() -> Bool {
+        let needed = neededFillerCount()
+        guard fillers.count > needed else { return false }
+        pendingLengths?.cancel()
+        pendingLengths = nil
+        while fillers.count > needed {
+            let item = fillers.removeLast()
+            if let window = item.button?.window {
+                for name in Self.fillerNotifications { NotificationCenter.default.removeObserver(self, name: name, object: window) }
+            }
+            NSStatusBar.system.removeStatusItem(item)
+        }
+        lastChain = nil
+        return true
+    }
+
+    /// 屏幕变宽了要更多补位项：按原来的名字补回来，系统会把它们放回原来的位置（实测）。
+    private func growFillers() -> Bool {
+        let needed = neededFillerCount()
+        guard fillers.count < needed else { return false }
+        while fillers.count < needed {
+            let item = NSStatusBar.system.statusItem(withLength: 0)
+            item.autosaveName = "\(layoutName).Filler\(fillers.count)"
+            configure(filler: item)
+            observe(filler: item)
+            fillers.append(item)
+        }
+        lastChain = nil
+        return true
+    }
 
     @objc private func fillerMoved() {
         alignCatcher()
@@ -283,7 +349,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     @objc private func doorMoved() {
-        alignDoorCatcher()
+        // 门挪了几点也要跟着对准：抽屉那块的右边缘、空隙那块都以门为准，不对准会压住门或者露出一条缝。
+        alignCatcher()
         // 门右边的图标宽度常常一跳一跳地变（网速、CPU 这类读数，每秒都在变），门跟着挪几点。
         // 挪几点不用管：空出来的几点放不下一个图标，多占的几点只会让最外侧的补位项被系统收起，图标照样藏着。
         // 挪得多了才重算，不然每秒都要重排一次菜单栏。
@@ -428,6 +495,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         leadCheckTask?.cancel()
         leadCheckTask = nil
         innerScale = 1
+        // 接上更宽的屏幕要更多补位项，拔掉后又用不着那么多：展开，补上或摘掉，排好再收。
+        if neededFillerCount() != fillers.count {
+            show()
+            _ = growFillers()
+            hideWhenSettled()
+            return
+        }
         guard isHidden else { return }
         screensTask = Task { [weak self] in
             for delay in [200, 800, 1500] { // 外接屏睡醒、握手慢时要晚一些才回来
@@ -457,8 +531,13 @@ final class Controller: NSObject, NSApplicationDelegate {
                 let layout = ([toggle] + fillers).map { $0.button?.window?.frame ?? .zero }
                 defer { previous = layout }
                 guard layout == previous else { continue }
-                // 有菜单或面板开着（用户趁展开的一会儿在用某个图标）就先不收，免得把它抽走。
-                if !Self.isMenuOrPanelOpen(), hide() { return }
+                // 还没建好窗口的项报 .zero，两次都是 .zero 也算「一样」。前 3 秒等全部项都有了位置，
+                // 否则只认出一项就收，会把它当成整串记下来（之后一直只用一项，app 菜单一长就冒「«」）。
+                if attempt < 30, layout.contains(where: { $0.width <= 0 }) { continue }
+                // 位置排好了，先摘掉用不着的补位项，等重新排好再收。
+                if trimFillers() { previous = []; continue }
+                // 用户正在用菜单栏（光标在上面、按着键、开着菜单或面板）就先不收，免得从手底下抽走。
+                if !Self.isMenuBarInUse(), hide() { return }
             }
         }
     }
@@ -496,6 +575,17 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 没隐藏成功时不能取消自动收起，否则就再也不会自动收起了。
         guard let toggleFrame = toggle.button?.window?.frame else { return false }
 
+        // 刚展开不到半秒就又收起（放在最前面：缩回途中位置乱，下面的检查会误判成「门被拖到了左边」）：补位项还在往回缩，位置还在变，这时认出来的那串可能不全。
+        // 门和补位项这期间没动过，就沿用上次认出的那串。
+        if fillers.contains(where: { ($0.button?.window?.frame.width ?? 0) > 40 }), lastChain != nil {
+            guard collapse() else { return false }
+            autoHideTask?.cancel()
+            outsideClickTask?.cancel()
+            screensTask?.cancel()
+            doorMoveTask?.cancel()
+            return true
+        }
+
         // 从门往左找最近的补位项，再从它往左找一个挨一个的补位项。状态栏项的窗口是一个挨一个铺开的，
         // 紧挨着的两项，左边那项的右边缘正好是右边那项的左边缘（图标间距 4、10、16 下都实测过）；
         // 中间夹着别的图标，就会隔开至少一个图标的宽度。不能按固定的几 pt 判断：间距设置不同，项的宽度也不同。
@@ -514,16 +604,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 只认出一项就收，会把全部宽度压在一项上，旁边 app 菜单一长就放不下，门旁边冒出「«」（实测）。
         let xs = leftOfDoor.map(\.frame.minX)
         guard toggleFrame.width > 0, chain.allSatisfy({ $0.frame.width > 0 }), Set(xs).count == xs.count else { return false }
-        // 刚展开不到半秒就又收起：补位项还在往回缩，位置还在变，这时认出来的那串可能不全。
-        // 门和补位项这期间没动过，就沿用上次认出的那串。
-        if fillers.contains(where: { ($0.button?.window?.frame.width ?? 0) > 40 }), lastChain != nil {
-            guard collapse() else { return false }
-            autoHideTask?.cancel()
-            outsideClickTask?.cancel()
-            screensTask?.cancel()
-            doorMoveTask?.cancel()
-            return true
-        }
         let previousChain = lastChain
         lastChain = (chain.map(\.index), toggleFrame.minX - (chain.last?.frame.minX ?? toggleFrame.minX),
                      max(0, toggleFrame.minX - nearest.frame.maxX))
@@ -538,9 +618,11 @@ final class Controller: NSObject, NSApplicationDelegate {
 
         // ⌘ 拖图标时在门的左半边松手，系统会把它插在补位项和门之间（实测）。
         // 它左边的图标照样会藏起来，它自己留在门旁边。没法替用户挪动别的 app 的图标，只能告诉用户。
-        if userInitiated, toggleFrame.minX - nearest.frame.maxX > 2 {
+        let diagnose = userInitiated || needsArrangeCheck
+        needsArrangeCheck = false
+        if diagnose, toggleFrame.minX - nearest.frame.maxX > 2 {
             showHint("门左边紧挨着的图标没有藏起来。\n按住 ⌘ 把它再往左拖一点就好。")
-        } else if userInitiated, chain.count < fillers.count,
+        } else if diagnose, chain.count < fillers.count,
                   chain.count == 1 ? !splitHintShownThisLaunch : !defaults.bool(forKey: "splitHintShown") {
             // 有图标被拖进了补位项中间，或者门被拖过了几个补位项：能用的补位项少了，
             // app 菜单一长、或者接上宽屏，就可能藏不全、冒出「«」；只剩一个时基本一定会（实测）。
@@ -809,6 +891,11 @@ final class Controller: NSObject, NSApplicationDelegate {
                     if ContinuousClock.now - since >= .seconds(1) {
                         if hide() { return }
                         // 收不起来（比如门被拖到了补位项左边）：别每 0.25 秒空转，隔几秒再试。
+                        // 刚 ⌘ 拖过就收不起来，多半是把门拖过头了，说一声；不然用户只看到抽屉一直开着。
+                        if needsArrangeCheck {
+                            needsArrangeCheck = false
+                            showHint(Self.doorTooFarLeftHint)
+                        }
                         try? await Task.sleep(for: .seconds(3))
                         idleSince = nil
                     }
@@ -956,10 +1043,12 @@ final class Controller: NSObject, NSApplicationDelegate {
                 show()
             } else if !hide(userInitiated: true) {
                 // 不弹居中的对话框：它会抢前台、打断手上的事。在门下面说一句就够了。
-                showHint("门被拖到了隐藏区的左边，没法收起。\n按住 ⌘ 把门往右拖回去一点就好。")
+                showHint(Self.doorTooFarLeftHint)
             }
         }
     }
+
+    static let doorTooFarLeftHint = "门被拖到了隐藏区的左边，没法收起。\n按住 ⌘ 把门往右拖回去一点就好。"
 
     /// 和 Thaw 一样：临时挂上菜单再模拟点击，菜单由系统按菜单栏的标准位置和样式从门下面弹出，
     /// 返回后摘掉，否则左键也会弹菜单。

@@ -17,18 +17,22 @@ import ServiceManagement
 final class Controller: NSObject, NSApplicationDelegate {
     // 同时新建的一组状态栏项，系统会按创建顺序从右往左紧挨着排（macOS 27.2 实测）。
     // 所以先建门，再建补位项，排出来就是 [补位项3][补位项2][补位项1][补位项0][门]。
-    private let toggle = NSStatusBar.system.statusItem(withLength: NSStatusBar.system.thickness + Controller.userItemSpacing())
+    private let toggle = NSStatusBar.system.statusItem(withLength: NSStatusBar.system.thickness + Controller.doorPadding)
     /// 门图标画在这里而不是 button.image：这样开门关门时两张图能交叉淡化，而不是一下跳变。
     private let doorView = NSImageView()
     /// 看不见的补位项。macOS 27 上每项不能超过半个屏幕宽（见 fillerWidths），
     /// 4 项能覆盖最宽屏幕不超过最窄屏幕约两倍的多显示器组合。
-    /// 展开时每项也占一个图标间距那么宽（间距 16 时 4 项就是门左边 64 点的空隙），所以只留当前屏幕用得着的
-    /// （单屏 2 项），其余的摘掉，见 trimFillers。启动时 4 项都建：用过的名字系统记得位置，
-    /// 摘掉后再用原名字新建，会回到原来的位置（实测）；从没建过的名字才会排到最左边。
+    /// 4 项一直都在、一直挨着门：展开时每项只有 1 点宽（自己的图标间距是 0，见文件开头），这 4 点从门的左边距里扣掉。
+    /// 以前按屏幕摘掉用不着的项、需要时再按原名字补回来，补回来的项会回到摘掉时的位置，
+    /// 那时用户可能已经把图标拖到了那儿的右边，项就和门分开了，宽屏上藏不住（实测）。
     private var fillers = (0 ..< 4).map { _ in NSStatusBar.system.statusItem(withLength: Controller.restLength) }
     private static let maxFillers = 4
     /// 补位项「收起来」时的长度。自己的间距是 0，长度 0 的项就是 0 宽，几项会报同一个位置，分不清谁挨着谁；留 1 点。
-    private static let restLength: CGFloat = 1
+    nonisolated private static let restLength: CGFloat = 1
+    /// 门的长度在图标之外再加多少：用户的图标间距，减去 4 个补位项占的 4 点（最多减掉左边那半个间距）。
+    /// 这样展开时门两边离邻居都正好是一个图标间距。
+    nonisolated static let doorInset = min(CGFloat(4) * restLength, userItemSpacing() / 2)
+    nonisolated static let doorPadding = userItemSpacing() - doorInset
 
     /// 用户给所有 app 设的图标间距（ThawLite 自己的是 0，见文件开头）。没设过就是系统默认的 16。
     nonisolated static func userItemSpacing() -> CGFloat {
@@ -116,12 +120,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         // layoutGeneration 是「修复隐藏区」用的：整组换新名字重建，见 rebuildLayout。
         // 旧版本按系统间距排的位置，换成自己的间距 0 后各项宽度变了，系统会把它们按旧位置乱排（实测：补位项跑到
         // 别的图标左边，什么都藏不住，而且看不见、拖不回来）。所以升级时整组换新名字重建，排到最左边，再提示用户拖图标。
-        if defaults.integer(forKey: "itemSpacingScheme") != 1 {
+        // 方案 2：4 个补位项一直都在（以前摘掉的项补回来会落在别处，见 fillers）。用过方案 1 的也要重建一次。
+        if defaults.integer(forKey: "itemSpacingScheme") != 2 {
             if defaults.object(forKey: "seenApps") != nil {
                 defaults.set(defaults.integer(forKey: "layoutGeneration") + 1, forKey: "layoutGeneration")
                 defaults.set(true, forKey: "justRebuilt")
             }
-            defaults.set(1, forKey: "itemSpacingScheme")
+            defaults.set(2, forKey: "itemSpacingScheme")
         }
         let generation = defaults.integer(forKey: "layoutGeneration")
         layoutName = generation == 0 ? "ThawLite.v4" : "ThawLite.v4.r\(generation)"
@@ -141,7 +146,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             doorView.wantsLayer = true // 一开始就要有图层：第一次切换时才临时开，那一下的淡化可能不生效
             button.addSubview(doorView)
             NSLayoutConstraint.activate([
-                doorView.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                // 左边距少了 doorInset，图标往左挪一半，右边距保持半个图标间距。
+                doorView.centerXAnchor.constraint(equalTo: button.centerXAnchor, constant: -Self.doorInset / 2),
                 doorView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
             ])
         }
@@ -288,52 +294,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         for name in Self.fillerNotifications {
             NotificationCenter.default.addObserver(self, selector: #selector(fillerMoved), name: name, object: window)
         }
-    }
-
-    /// 当前这几块屏幕要几个补位项：按每块屏幕的大致空余空间（扣掉刘海和右边约 200 点的图标）算一遍宽度，
-    /// 用到几项就要几项，至少 2 项（紧挨门的一项加一项放不下的，见 fillerWidths）。单屏是 2 项。
-    private func neededFillerCount() -> Int {
-        let screens = NSScreen.screens
-        guard !screens.isEmpty else { return fillers.count }
-        let free = screens.map { screen in
-            screen.frame.width - 200 - (screen.auxiliaryTopRightArea.map { $0.minX - screen.frame.minX } ?? 0)
-        }
-        let widths = Self.fillerWidths(freeSpaces: free, narrowestScreen: screens.map(\.frame.width).min() ?? 0,
-                                       count: Self.maxFillers, itemPadding: itemPadding())
-        return min(Self.maxFillers, max(2, widths.filter { $0 > 0 }.count))
-    }
-
-    /// 摘掉用不着的补位项（名字最大的先摘：整组新建时它们在最外侧）。只在展开、位置排好时调用。
-    /// 摘了就要重新认补位项那串，返回 true。
-    private func trimFillers() -> Bool {
-        let needed = neededFillerCount()
-        guard fillers.count > needed else { return false }
-        pendingLengths?.cancel()
-        pendingLengths = nil
-        while fillers.count > needed {
-            let item = fillers.removeLast()
-            if let window = item.button?.window {
-                for name in Self.fillerNotifications { NotificationCenter.default.removeObserver(self, name: name, object: window) }
-            }
-            NSStatusBar.system.removeStatusItem(item)
-        }
-        lastChain = nil
-        return true
-    }
-
-    /// 屏幕变宽了要更多补位项：按原来的名字补回来，系统会把它们放回原来的位置（实测）。
-    private func growFillers() -> Bool {
-        let needed = neededFillerCount()
-        guard fillers.count < needed else { return false }
-        while fillers.count < needed {
-            let item = NSStatusBar.system.statusItem(withLength: Self.restLength)
-            item.autosaveName = "\(layoutName).Filler\(fillers.count)"
-            configure(filler: item)
-            observe(filler: item)
-            fillers.append(item)
-        }
-        lastChain = nil
-        return true
     }
 
     @objc private func fillerMoved() {
@@ -555,13 +515,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         leadCheckTask?.cancel()
         leadCheckTask = nil
         innerScale = 1
-        // 接上更宽的屏幕要更多补位项，拔掉后又用不着那么多：展开，补上或摘掉，排好再收。
-        if neededFillerCount() != fillers.count {
-            show()
-            _ = growFillers()
-            hideWhenSettled()
-            return
-        }
         guard isHidden else { return }
         screensTask = Task { [weak self] in
             for delay in [200, 800, 1500] { // 外接屏睡醒、握手慢时要晚一些才回来
@@ -594,8 +547,6 @@ final class Controller: NSObject, NSApplicationDelegate {
                 // 还没建好窗口的项报 .zero，两次都是 .zero 也算「一样」。前 3 秒等全部项都有了位置，
                 // 否则只认出一项就收，会把它当成整串记下来（之后一直只用一项，app 菜单一长就冒「«」）。
                 if attempt < 30, layout.contains(where: { $0.width <= 0 }) { continue }
-                // 位置排好了，先摘掉用不着的补位项，等重新排好再收。
-                if trimFillers() { previous = []; continue }
                 // 用户正在用菜单栏（光标在上面、按着键、开着菜单或面板）就先不收，免得从手底下抽走。
                 if !Self.isMenuBarInUse(), hide() { return }
             }

@@ -7,12 +7,17 @@ import ServiceManagement
 // 它们左边的图标就没有位置了，系统会把这些图标收起来；宽度恢复成 0，图标就回来了。
 // 门的宽度从不改变，所以切换时门不动也不闪，只有被隐藏的图标滑进滑出。
 // 每个补位项要多宽见 fillerWidths。
+//
+// 图标间距：系统给每个状态栏项的窗口两边各加半个间距，长度为 0 的项也一样（间距 16 时就是 16 点宽）。
+// 补位项展开时要是也占这么宽，门左边就会空出一段，被隐藏的图标挨不到门。这个设置每个 app 启动时各读各的
+// （实测），所以 ThawLite 只把自己的间距设成 0：补位项真的变成 0 宽（留 1 点好区分位置），
+// 门再把用户的间距加回自己的宽度里，看起来和别的图标间距一样。别的 app 不受影响。
 
 @MainActor
 final class Controller: NSObject, NSApplicationDelegate {
     // 同时新建的一组状态栏项，系统会按创建顺序从右往左紧挨着排（macOS 27.2 实测）。
     // 所以先建门，再建补位项，排出来就是 [补位项3][补位项2][补位项1][补位项0][门]。
-    private let toggle = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    private let toggle = NSStatusBar.system.statusItem(withLength: NSStatusBar.system.thickness + Controller.userItemSpacing())
     /// 门图标画在这里而不是 button.image：这样开门关门时两张图能交叉淡化，而不是一下跳变。
     private let doorView = NSImageView()
     /// 看不见的补位项。macOS 27 上每项不能超过半个屏幕宽（见 fillerWidths），
@@ -20,8 +25,21 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 展开时每项也占一个图标间距那么宽（间距 16 时 4 项就是门左边 64 点的空隙），所以只留当前屏幕用得着的
     /// （单屏 2 项），其余的摘掉，见 trimFillers。启动时 4 项都建：用过的名字系统记得位置，
     /// 摘掉后再用原名字新建，会回到原来的位置（实测）；从没建过的名字才会排到最左边。
-    private var fillers = (0 ..< 4).map { _ in NSStatusBar.system.statusItem(withLength: 0) }
+    private var fillers = (0 ..< 4).map { _ in NSStatusBar.system.statusItem(withLength: Controller.restLength) }
     private static let maxFillers = 4
+    /// 补位项「收起来」时的长度。自己的间距是 0，长度 0 的项就是 0 宽，几项会报同一个位置，分不清谁挨着谁；留 1 点。
+    private static let restLength: CGFloat = 1
+
+    /// 用户给所有 app 设的图标间距（ThawLite 自己的是 0，见文件开头）。没设过就是系统默认的 16。
+    nonisolated static func userItemSpacing() -> CGFloat {
+        for host in [kCFPreferencesCurrentHost, kCFPreferencesAnyHost] {
+            if let value = CFPreferencesCopyValue("NSStatusItemSpacing" as CFString, kCFPreferencesAnyApplication,
+                                                  kCFPreferencesCurrentUser, host) as? Int {
+                return CGFloat(value)
+            }
+        }
+        return 16
+    }
     private var layoutName = ""
     private let defaults = UserDefaults.standard
     private var isHidden = false
@@ -90,6 +108,15 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 只换一部分，沿用旧名字的项会回到原来的位置，和新项分开（实测）。
         // 所以改变项数时，要改 layout，让所有名字一起换新。
         // layoutGeneration 是「修复隐藏区」用的：整组换新名字重建，见 rebuildLayout。
+        // 旧版本按系统间距排的位置，换成自己的间距 0 后各项宽度变了，系统会把它们按旧位置乱排（实测：补位项跑到
+        // 别的图标左边，什么都藏不住，而且看不见、拖不回来）。所以升级时整组换新名字重建，排到最左边，再提示用户拖图标。
+        if defaults.integer(forKey: "itemSpacingScheme") != 1 {
+            if defaults.object(forKey: "seenApps") != nil {
+                defaults.set(defaults.integer(forKey: "layoutGeneration") + 1, forKey: "layoutGeneration")
+                defaults.set(true, forKey: "justRebuilt")
+            }
+            defaults.set(1, forKey: "itemSpacingScheme")
+        }
         let generation = defaults.integer(forKey: "layoutGeneration")
         layoutName = generation == 0 ? "ThawLite.v4" : "ThawLite.v4.r\(generation)"
         toggle.autosaveName = "\(layoutName).Door"
@@ -291,7 +318,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         let needed = neededFillerCount()
         guard fillers.count < needed else { return false }
         while fillers.count < needed {
-            let item = NSStatusBar.system.statusItem(withLength: 0)
+            let item = NSStatusBar.system.statusItem(withLength: Self.restLength)
             item.autosaveName = "\(layoutName).Filler\(fillers.count)"
             configure(filler: item)
             observe(filler: item)
@@ -413,7 +440,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if let edge { NSStatusBar.system.removeStatusItem(edge) }
         let generation = defaults.integer(forKey: "edgeGeneration") + 1
         defaults.set(generation, forKey: "edgeGeneration")
-        let item = NSStatusBar.system.statusItem(withLength: 0)
+        let item = NSStatusBar.system.statusItem(withLength: Self.restLength)
         item.autosaveName = "ThawLite.Edge\(generation)"
         if let button = item.button {
             button.isEnabled = false
@@ -563,7 +590,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         leadCheckTask = nil
         catcher.park()
         isHidden = false
-        apply(fillerLengths: fillers.map { _ in 0 }, symbol: "door.left.hand.open", label: "隐藏菜单栏图标")
+        apply(fillerLengths: fillers.map { _ in Self.restLength }, symbol: "door.left.hand.open", label: "隐藏菜单栏图标")
         alignCatcher()
         placeCatcher()
         scheduleAutoHide(minimumDelay: minimumDelay, waitForVisit: waitForVisit)
@@ -664,8 +691,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             tightestHasNotch: tightest?.auxiliaryTopRightArea != nil,
             itemPadding: itemPadding()
         )
-        var lengths = fillers.map { _ in CGFloat(0) }
-        for (index, width) in zip(lastChain.indices, widths) { lengths[index] = width }
+        var lengths = fillers.map { _ in Self.restLength }
+        for (index, width) in zip(lastChain.indices, widths) { lengths[index] = max(Self.restLength, width) }
         if lastChain.indices.count > 1, let lead = lastChain.indices.first, innerScale < 1 {
             // 让出来的宽度不转给外侧的项：那样可能超过半个屏幕，被系统忽略。外侧的项本来就放不下、被收起了，
             // 它左边的图标跟着一起收起，少这点宽度不影响。
@@ -721,7 +748,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             return gapCatcher.isVisible && gapCatcher.frame.maxX <= door.frame.minX + 1 ? gapCatcher.resume() : gapCatcher.park()
         }
         var chain: NSRect?
-        let frames = fillers.compactMap { item in item.length == 0 ? item.button?.window?.frame : nil }
+        let frames = fillers.compactMap { item in item.length <= Self.restLength ? item.button?.window?.frame : nil }
             .filter { abs($0.maxY - door.frame.maxY) <= 1 && $0.maxX <= door.frame.minX + 2 && $0.width <= 40 }
             .sorted { $0.minX > $1.minX }
         for frame in frames {
@@ -837,7 +864,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             for (index, length) in fillerLengths.enumerated() where index != lead { write(fillers[index], length) }
             self?.pendingLengths = nil
         }
-        if fillerLengths.allSatisfy({ $0 == 0 }) {
+        if fillerLengths.allSatisfy({ $0 <= Self.restLength }) {
             rest.perform()
         } else {
             pendingLengths = rest
@@ -1287,6 +1314,11 @@ final class ClickCatcher: NSPanel {
     }
 }
 
+// 要在建任何状态栏项之前写进 ThawLite 自己的偏好设置（比全局设置优先），见文件开头的说明。
+for key in ["NSStatusItemSpacing", "NSStatusItemSelectionPadding"] where UserDefaults.standard.persistentDomain(
+    forName: Bundle.main.bundleIdentifier ?? "")?[key] as? Int != 0 {
+    UserDefaults.standard.set(0, forKey: key)
+}
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let controller = Controller()

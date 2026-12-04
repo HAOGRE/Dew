@@ -151,11 +151,11 @@ final class Controller: NSObject, NSApplicationDelegate {
         fillers.forEach(configure(filler:))
 
         // 第一次运行时，把正在运行的 app 都记为"见过"。
-        let isFirstRun = defaults.stringArray(forKey: "seenApps") == nil
-        if isFirstRun {
-            let running = NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier)
-            defaults.set(running, forKey: "seenApps")
-        }
+        let seenApps = defaults.stringArray(forKey: "seenApps")
+        let isFirstRun = seenApps == nil
+        // 同一个 app 常有好几个进程（比如 WebKit 的 GPU 进程），去掉重复的；旧版本存下的重复项也顺手清掉。
+        let seen = Self.unique(seenApps ?? NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+        if seen != seenApps { defaults.set(seen, forKey: "seenApps") }
         // 只有菜单栏图标、没有程序坞图标的 app 启动时，系统不发 didLaunchApplication 通知，
         // 而它们恰恰是最常见的菜单栏 app。所以改为观察正在运行的 app 列表。
         appsObservation = NSWorkspace.shared.observe(\.runningApplications, options: [.new]) { [weak self] _, change in
@@ -523,12 +523,18 @@ final class Controller: NSObject, NSApplicationDelegate {
         return !path.hasSuffix(".xpc") && !path.contains(".xpc/") && !path.contains(".framework/")
     }
 
+    /// 去掉重复的，保留第一次出现的顺序。
+    static func unique(_ ids: [String]) -> [String] {
+        var set = Set<String>()
+        return ids.filter { set.insert($0).inserted }
+    }
+
     /// macOS 会把新出现的菜单栏图标放在最左边，也就是隐藏区里。
     /// 不用权限就没法知道"出现了新图标"，所以退一步：
     /// 第一次见到某个 app 启动时展开一次，让它的新图标露出来。
     private func appsLaunched(_ ids: [String]) {
         guard var seen = defaults.stringArray(forKey: "seenApps") else { return }
-        let new = ids.filter { !seen.contains($0) }
+        let new = Self.unique(ids).filter { !seen.contains($0) }
         guard !new.isEmpty else { return }
         seen.append(contentsOf: new)
         defaults.set(seen, forKey: "seenApps")

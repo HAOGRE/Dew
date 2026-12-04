@@ -30,6 +30,11 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var pendingLengths: DispatchWorkItem?
     private var dragMonitor: Any?
     private var clickMonitor: Any?
+    private var outsideClickTask: Task<Void, Never>?
+    private var lastDoorClick: ContinuousClock.Instant?
+    /// 这么短时间内再点门，算作同一次点击。取系统的双击间隔，但不超过 0.4 秒，免得真想快速收回时没反应。
+    private static var multiClickWindow: Duration { .milliseconds(Int(min(NSEvent.doubleClickInterval, 0.4) * 1000)) }
+    private var screensTask: Task<Void, Never>?
     /// 看不见的「左边界」：新建的状态栏项会被系统放在所有图标的最左边（实测），
     /// 所以展开时它的位置就是被隐藏图标的左边缘。从它到门，就是「抽屉」的范围。
     private var edge: NSStatusItem?
@@ -71,6 +76,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         for button in fillers.compactMap(\.button) {
             button.target = self
             button.action = #selector(hiddenAreaClicked)
+            // 和门一样按下就响应：图标马上开始滑进来，胶囊高亮也跟着补位项一起缩走。
+            button.sendAction(on: .leftMouseDown)
             (button.cell as? NSButtonCell)?.highlightsBy = []
             button.alphaValue = 0
             button.setAccessibilityElement(false)
@@ -98,7 +105,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 松手后光标离开菜单栏，照常自动收起。全局鼠标监听不需要辅助功能权限。
         // 展开时点菜单栏上抽屉以外的地方（左边的空白、右边别的图标），就像点在弹出面板外面，立刻收起。
         // 点窗口或桌面不算：那可能是某个被隐藏图标弹出的面板，收起会把它的图标抽走；交给自动收起处理。
-        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+            // 按住 ⌘ 是在拖图标整理，比如把右边的图标拖进抽屉：这时收起，目标位置就没了。
+            guard !event.modifierFlags.contains(.command) else { return }
             MainActor.assumeIsolated { self?.menuBarClicked() }
         }
         makeEdge()
@@ -154,13 +163,22 @@ final class Controller: NSObject, NSApplicationDelegate {
         return NSRect(x: edgeFrame.minX, y: doorFrame.minY, width: doorFrame.maxX - edgeFrame.minX, height: doorFrame.height)
     }
 
+    /// 展开时点在抽屉外面的空处，就收起，像点在弹出面板外面一样。
+    /// 但点的如果是会弹出菜单或面板的东西（app 菜单、别的图标、左边界没框住的新图标），说明用户正在用菜单栏：
+    /// 这时收起会让动画和菜单同时出现，甚至把正弹出菜单的图标抽走。所以等一下，没有弹出东西才收起；
+    /// 弹出了就交给自动收起，用完再收。
     private func menuBarClicked() {
         guard !isHidden, Self.isPointerInMenuBar(), let drawer = drawerFrame,
               let screen = toggle.button?.window?.screen
         else { return }
         let mouse = NSEvent.mouseLocation
         guard screen.frame.contains(mouse), !(drawer.minX ... drawer.maxX).contains(mouse.x) else { return }
-        _ = hide()
+        outsideClickTask?.cancel()
+        outsideClickTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(200))
+            guard let self, !Task.isCancelled, !isHidden, !Self.isMenuOrPanelOpen() else { return }
+            hide()
+        }
     }
 
     /// macOS 会把新出现的菜单栏图标放在最左边，也就是隐藏区里。
@@ -183,11 +201,13 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 屏幕变了，宽度要按新屏幕重新算。收起状态下原地重算，不先展开，被隐藏的图标就不会闪出来。
     /// 系统排好菜单栏要一点时间，所以稍后再算一次。
     @objc private func screensChanged() {
+        // 接拔显示器时这个通知会连着来好几次，只按最后一次算，否则几个任务会轮流展开、收起。
+        screensTask?.cancel()
         guard isHidden else { return }
-        Task { [weak self] in
+        screensTask = Task { [weak self] in
             for delay in [200, 800] {
                 try? await Task.sleep(for: .milliseconds(delay))
-                guard let self, isHidden else { return }
+                guard let self, !Task.isCancelled, isHidden else { return }
                 if !recollapse() {
                     show()
                     hideWhenSettled()
@@ -388,11 +408,15 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 用户是不是还在用菜单栏：光标在菜单栏上，或者开着菜单，或者开着从菜单栏弹出来的面板。
     private static func isMenuBarInUse() -> Bool {
-        if isPointerInMenuBar() { return true }
+        isPointerInMenuBar() || isMenuOrPanelOpen()
+    }
+
+    /// 有没有开着的菜单，或者从菜单栏弹出来的面板（不算 ThawLite 自己的）。
+    private static func isMenuOrPanelOpen() -> Bool {
         let menuBarHeight = NSScreen.screens.map { Self.menuBarHeight(on: $0) }.max() ?? NSStatusBar.system.thickness
         // 读窗口的层级、位置、所属进程不需要屏幕录制权限。
-        // 菜单在 popUpMenu 层级；菜单栏 app 的弹出面板（比如天气）在 statusWindow 层级，
-        // 紧贴在菜单栏下面（实测）。只认贴着屏幕顶部的，常驻的悬浮窗不算。
+        // 菜单在 popUpMenu 层级；菜单栏 app 的弹出面板（比如天气、magpie）在 statusWindow 层级，
+        // 挂在菜单栏下面（实测）。只认挂在屏幕顶部的，常驻的悬浮窗不算。
         let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
         let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
         let myPID = Int(ProcessInfo.processInfo.processIdentifier)
@@ -407,11 +431,12 @@ final class Controller: NSObject, NSApplicationDelegate {
                   let bounds = window[kCGWindowBounds as String] as? [String: CGFloat],
                   let y = bounds["Y"], let height = bounds["Height"], height > 1
             else { return false }
-            // CG 坐标原点在主屏左上角，y 向下；面板的上边贴着它所在屏幕的菜单栏下沿。
+            // CG 坐标原点在主屏左上角，y 向下；面板的上边在它所在屏幕的菜单栏下沿附近。
+            // 有的面板窗口带阴影留白，上边比菜单栏下沿低十几点（magpie 低 12pt，实测），所以留 24pt。
             let mainHeight = NSScreen.screens.first?.frame.height ?? 0
             return NSScreen.screens.contains { screen in
                 let top = mainHeight - screen.frame.maxY
-                return y >= top && y <= top + menuBarHeight + 4
+                return y >= top && y <= top + menuBarHeight + 24
             }
         }
     }
@@ -466,12 +491,17 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     @objc private func toggleClicked() {
         let event = NSApp.currentEvent
+        defer { if event?.type == .leftMouseDown { lastDoorClick = .now } }
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
             // 和 Thaw 一样：临时挂上菜单再模拟点击，菜单由系统按菜单栏的标准位置和样式弹出，
             // 返回后摘掉，否则左键也会弹菜单。
             toggle.menu = makeMenu()
             toggle.button?.performClick(nil)
             toggle.menu = nil
+        } else if let last = lastDoorClick, ContinuousClock.now - last < Self.multiClickWindow {
+            // 双击、三击只算一次：多点的那几下会让图标刚往左滑出去又弹回来（逐帧看过）。
+            // macOS 27 上转发给菜单栏按钮的点击不带连击次数（clickCount 总是 1，实测），所以按时间判断。
+            return
         } else if isHidden {
             show()
         } else if !hide(userInitiated: true) {

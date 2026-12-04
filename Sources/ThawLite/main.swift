@@ -13,6 +13,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     // 同时新建的一组状态栏项，系统会按创建顺序从右往左紧挨着排（macOS 27.2 实测）。
     // 所以先建门，再建补位项，排出来就是 [补位项3][补位项2][补位项1][补位项0][门]。
     private let toggle = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+    /// 门图标画在这里而不是 button.image：这样开门关门时两张图能交叉淡化，而不是一下跳变。
+    private let doorView = NSImageView()
     /// 看不见的补位项。macOS 27 上每项不能超过半个屏幕宽（见 fillerWidths），
     /// 4 项能覆盖最宽屏幕不超过最窄屏幕约两倍的多显示器组合。
     /// 项数不能运行时再加：后加的项会排到最左边，不和门挨着。每项展开时占约 4pt，所以也不宜更多。
@@ -47,6 +49,14 @@ final class Controller: NSObject, NSApplicationDelegate {
             button.action = #selector(toggleClicked)
             // 和 Thaw 一样，左键按下就响应，右键松开时弹菜单。
             button.sendAction(on: [.leftMouseDown, .rightMouseUp])
+            doorView.imageScaling = .scaleNone
+            doorView.translatesAutoresizingMaskIntoConstraints = false
+            doorView.setAccessibilityElement(false)
+            button.addSubview(doorView)
+            NSLayoutConstraint.activate([
+                doorView.centerXAnchor.constraint(equalTo: button.centerXAnchor),
+                doorView.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+            ])
         }
         // 收起时补位项撑满了门左边的空白。在上面按下鼠标，macOS 27 会画一整段胶囊高亮：
         // 这是系统画的，按钮透明、禁用、窗口透明都去不掉（实测）。
@@ -127,12 +137,14 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     /// 刚启动或屏幕刚变化时，状态栏项的位置还没排好，判断不了补位项在哪边。
-    /// 每 0.1 秒试一次，排好就立刻收起，被隐藏的图标露出的时间最短；5 秒还不行就保持显示，交给自动收起以后再试。
+    /// 前 5 秒每 0.1 秒试一次，排好就立刻收起，被隐藏的图标露出的时间最短；
+    /// 之后每 2 秒再试，不放弃，否则系统慢一点图标就会一直露着。用户手动展开（show）会取消它。
     private func hideWhenSettled() {
-        Task { [weak self] in
-            for _ in 0 ..< 50 {
-                try? await Task.sleep(for: .milliseconds(100))
-                guard let self else { return }
+        autoHideTask?.cancel()
+        autoHideTask = Task { [weak self] in
+            for attempt in 0... {
+                try? await Task.sleep(for: .milliseconds(attempt < 50 ? 100 : 2000))
+                guard let self, !Task.isCancelled else { return }
                 if isHidden || hide() { return }
             }
         }
@@ -247,8 +259,31 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 补位项什么都不画，宽度怎么变都看不见；门的宽度从不改变，所以不会动。
     private func apply(fillerLengths: [CGFloat], symbol: String, label: String) {
-        for (filler, length) in zip(fillers, fillerLengths) { filler.length = length }
-        toggle.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
+        // 写入顺序决定系统怎么动画（逐帧录屏验证过）：
+        // · 先写外侧、后写紧挨门的那个：图标原地淡入淡出，门旁边一直有宽补位项挡着，不会冒出「«」。
+        // · 但展开时如果光标正停在某个补位项上（比如点了门左边的空白处），这个顺序会先闪出「«」，
+        //   图标再从门边叠着弹出来；这时反过来，先写紧挨门的那个，图标就从左边平滑滑进来。
+        var pairs = Array(zip(fillers, fillerLengths))
+        let showing = fillerLengths.allSatisfy { $0 == 0 }
+        let mouse = NSEvent.mouseLocation
+        let hovered = fillers.contains { $0.button?.window?.frame.insetBy(dx: 0, dy: -2).contains(mouse) == true }
+        if !(showing && hovered) { pairs.reverse() }
+        for (filler, length) in pairs { filler.length = length }
+        if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label) {
+            if doorView.image == nil {
+                doorView.image = image
+            } else {
+                // 两张门图之间轻轻交叉淡化。SF Symbols 的替换动画对这两个符号会先缩小再放大，动作太大（逐帧看过）。
+                doorView.wantsLayer = true
+                let fade = CATransition()
+                fade.type = .fade
+                fade.duration = 0.2
+                fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                doorView.layer?.add(fade, forKey: "door")
+                doorView.image = image
+            }
+        }
+        toggle.button?.setAccessibilityLabel(label)
         toggle.button?.toolTip = "\(label)\n右键：设置"
     }
 

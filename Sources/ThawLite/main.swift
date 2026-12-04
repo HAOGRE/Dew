@@ -27,10 +27,17 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 上次收起时用到的补位项，以及它们左边缘到门左边缘的距离（展开时测的）。
     /// 门的位置在收起前后不变，有了这两个值，收起状态下也能直接重算宽度，不用先展开。
     private var lastChain: (indices: [Int], span: CGFloat)?
+    private var pendingLengths: DispatchWorkItem?
+    private var dragMonitor: Any?
+    private var clickMonitor: Any?
+    /// 看不见的「左边界」：新建的状态栏项会被系统放在所有图标的最左边（实测），
+    /// 所以展开时它的位置就是被隐藏图标的左边缘。从它到门，就是「抽屉」的范围。
+    private var edge: NSStatusItem?
 
-    private var autoHideDelay: Int {
-        get { defaults.object(forKey: "autoHideDelay") as? Int ?? 10 }
-        set { defaults.set(newValue, forKey: "autoHideDelay") }
+    /// 用完自动收起。旧版本存的是秒数（autoHideDelay），0 表示关闭，沿用这个选择。
+    private var autoHide: Bool {
+        get { defaults.object(forKey: "autoHide") as? Bool ?? (defaults.object(forKey: "autoHideDelay") as? Int != 0) }
+        set { defaults.set(newValue, forKey: "autoHide") }
     }
 
     override init() {
@@ -87,6 +94,21 @@ final class Controller: NSObject, NSApplicationDelegate {
             self, selector: #selector(screensChanged),
             name: NSApplication.didChangeScreenParametersNotification, object: nil
         )
+        // 按住 ⌘ 在菜单栏上拖图标时先展开：整理图标时得看见隐藏区，才知道往哪儿放。
+        // 松手后光标离开菜单栏，照常自动收起。全局鼠标监听不需要辅助功能权限。
+        // 展开时点菜单栏上抽屉以外的地方（左边的空白、右边别的图标），就像点在弹出面板外面，立刻收起。
+        // 点窗口或桌面不算：那可能是某个被隐藏图标弹出的面板，收起会把它的图标抽走；交给自动收起处理。
+        clickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { [weak self] _ in
+            MainActor.assumeIsolated { self?.menuBarClicked() }
+        }
+        makeEdge()
+        dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged) { [weak self] event in
+            guard event.modifierFlags.contains(.command) else { return }
+            MainActor.assumeIsolated {
+                guard let self, self.isHidden, Self.isPointerInMenuBar() else { return }
+                self.show()
+            }
+        }
 
         show()
         hideWhenSettled()
@@ -106,6 +128,41 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     // MARK: 边界情况
 
+    /// 每次都用新名字新建，系统才会把它放到最左边；沿用旧名字会回到上次的位置，
+    /// 那时如果有别的 app 新加了图标，它们就跑到左边界外面去了。
+    private func makeEdge() {
+        if let edge { NSStatusBar.system.removeStatusItem(edge) }
+        let generation = defaults.integer(forKey: "edgeGeneration") + 1
+        defaults.set(generation, forKey: "edgeGeneration")
+        let item = NSStatusBar.system.statusItem(withLength: 0)
+        item.autosaveName = "ThawLite.Edge\(generation)"
+        if let button = item.button {
+            button.isEnabled = false
+            button.alphaValue = 0
+            button.setAccessibilityElement(false)
+        }
+        edge = item
+    }
+
+    /// 展开状态下，抽屉在屏幕上的范围：从左边界到门的右边缘。拿不到时返回 nil。
+    private var drawerFrame: NSRect? {
+        guard let edgeFrame = edge?.button?.window?.frame, let doorFrame = toggle.button?.window?.frame,
+              let screen = toggle.button?.window?.screen,
+              edgeFrame.width > 0, doorFrame.width > 0,
+              edgeFrame.maxY > screen.frame.maxY - 1, edgeFrame.minX < doorFrame.minX
+        else { return nil }
+        return NSRect(x: edgeFrame.minX, y: doorFrame.minY, width: doorFrame.maxX - edgeFrame.minX, height: doorFrame.height)
+    }
+
+    private func menuBarClicked() {
+        guard !isHidden, Self.isPointerInMenuBar(), let drawer = drawerFrame,
+              let screen = toggle.button?.window?.screen
+        else { return }
+        let mouse = NSEvent.mouseLocation
+        guard screen.frame.contains(mouse), !(drawer.minX ... drawer.maxX).contains(mouse.x) else { return }
+        _ = hide()
+    }
+
     /// macOS 会把新出现的菜单栏图标放在最左边，也就是隐藏区里。
     /// 不用权限就没法知道"出现了新图标"，所以退一步：
     /// 第一次见到某个 app 启动时展开一次，让它的新图标露出来。
@@ -115,6 +172,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         guard !new.isEmpty else { return }
         seen.append(contentsOf: new)
         defaults.set(seen, forKey: "seenApps")
+        // 新 app 的图标会出现在最左边，重建左边界，让它仍然在所有图标的最左边。
+        // 有些 app 过几秒才创建图标，所以 10 秒后再建一次。
+        makeEdge()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.makeEdge() }
         // 有些 app 启动后过几秒才创建图标，所以至少展开 20 秒。
         if isHidden { show(minimumDelay: 20) }
     }
@@ -259,16 +320,21 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 补位项什么都不画，宽度怎么变都看不见；门的宽度从不改变，所以不会动。
     private func apply(fillerLengths: [CGFloat], symbol: String, label: String) {
-        // 写入顺序决定系统怎么动画（逐帧录屏验证过）：
-        // · 先写外侧、后写紧挨门的那个：图标原地淡入淡出，门旁边一直有宽补位项挡着，不会冒出「«」。
-        // · 但展开时如果光标正停在某个补位项上（比如点了门左边的空白处），这个顺序会先闪出「«」，
-        //   图标再从门边叠着弹出来；这时反过来，先写紧挨门的那个，图标就从左边平滑滑进来。
-        var pairs = Array(zip(fillers, fillerLengths))
-        let showing = fillerLengths.allSatisfy { $0 == 0 }
-        let mouse = NSEvent.mouseLocation
-        let hovered = fillers.contains { $0.button?.window?.frame.insetBy(dx: 0, dy: -2).contains(mouse) == true }
-        if !(showing && hovered) { pairs.reverse() }
-        for (filler, length) in pairs { filler.length = length }
+        // 先写紧挨门的那一项。展开时其余几项同时写；收起时其余几项晚 0.25 秒再写。
+        // 这样两个方向都是同一种动画：收起时图标往左滑走、在左边淡出，展开时从左边滑回来，
+        // 不会冒出系统的「«」。别的顺序会让动画时而原地淡化、时而滑动，有时还闪出「«」，
+        // 取决于系统处理这几次改动的先后（每种写法各录 12 次以上逐帧统计过）。
+        pendingLengths?.cancel()
+        fillers[0].length = fillerLengths[0]
+        let rest = DispatchWorkItem { [fillers] in
+            for (filler, length) in zip(fillers, fillerLengths).dropFirst() { filler.length = length }
+        }
+        if fillerLengths.allSatisfy({ $0 == 0 }) {
+            rest.perform()
+        } else {
+            pendingLengths = rest
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(250), execute: rest)
+        }
         if let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label) {
             if doorView.image == nil {
                 doorView.image = image
@@ -287,31 +353,67 @@ final class Controller: NSObject, NSApplicationDelegate {
         toggle.button?.toolTip = "\(label)\n右键：设置"
     }
 
+    /// 用完就收：光标离开菜单栏、也没有菜单或面板开着，持续 1 秒就收起。
+    /// 不用固定的几秒：用户正在看某个图标弹出的面板时不该收，离开后也不该再让人等。
     private func scheduleAutoHide(minimumDelay: Int = 0) {
-        guard autoHideDelay > 0 else { return }
-        let delay = max(autoHideDelay, minimumDelay)
+        guard autoHide else { return }
         autoHideTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(delay))
+            try? await Task.sleep(for: .seconds(minimumDelay))
+            var idleSince: ContinuousClock.Instant?
             while let self, !Task.isCancelled {
-                // 鼠标还在菜单栏上，或者有菜单开着，说明用户正在用，等会儿再收。
-                // 门被拖到补位项左边时 hide() 会失败，也过一会儿再试。
-                if !Self.isMenuBarInUse(), hide() { return }
-                try? await Task.sleep(for: .seconds(2))
+                if Self.isMenuBarInUse() {
+                    idleSince = nil
+                } else if let since = idleSince {
+                    // 门被拖到补位项左边时 hide() 会失败，过一会儿再试。
+                    if ContinuousClock.now - since >= .seconds(1), hide() { return }
+                } else {
+                    idleSince = .now
+                }
+                try? await Task.sleep(for: .milliseconds(250))
             }
         }
     }
 
-    private static func isMenuBarInUse() -> Bool {
+    /// 菜单栏的高度：刘海屏的菜单栏比 thickness 高；菜单栏设为自动隐藏时 visibleFrame 不扣菜单栏，所以取两者较大的。
+    private static func menuBarHeight(on screen: NSScreen?) -> CGFloat {
+        guard let screen else { return NSStatusBar.system.thickness }
+        return max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY)
+    }
+
+    private static func isPointerInMenuBar() -> Bool {
         let mouse = NSEvent.mouseLocation
-        if let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) {
-            // 刘海屏的菜单栏比 thickness 高；菜单栏设为自动隐藏时 visibleFrame 不扣菜单栏，所以取两者较大的。
-            let menuBarHeight = max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY)
-            if mouse.y >= screen.frame.maxY - menuBarHeight { return true }
-        }
-        // 读窗口层级不需要屏幕录制权限。弹出菜单所在的层级就是 popUpMenu。
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(mouse) }) else { return false }
+        return mouse.y >= screen.frame.maxY - menuBarHeight(on: screen)
+    }
+
+    /// 用户是不是还在用菜单栏：光标在菜单栏上，或者开着菜单，或者开着从菜单栏弹出来的面板。
+    private static func isMenuBarInUse() -> Bool {
+        if isPointerInMenuBar() { return true }
+        let menuBarHeight = NSScreen.screens.map { Self.menuBarHeight(on: $0) }.max() ?? NSStatusBar.system.thickness
+        // 读窗口的层级、位置、所属进程不需要屏幕录制权限。
+        // 菜单在 popUpMenu 层级；菜单栏 app 的弹出面板（比如天气）在 statusWindow 层级，
+        // 紧贴在菜单栏下面（实测）。只认贴着屏幕顶部的，常驻的悬浮窗不算。
         let menuLevel = Int(CGWindowLevelForKey(.popUpMenuWindow))
-        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] ?? []
-        return windows.contains { $0[kCGWindowLayer as String] as? Int == menuLevel }
+        let statusLevel = Int(CGWindowLevelForKey(.statusWindow))
+        let myPID = Int(ProcessInfo.processInfo.processIdentifier)
+        let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return windows.contains { window in
+            guard let level = window[kCGWindowLayer as String] as? Int,
+                  window[kCGWindowOwnerPID as String] as? Int != myPID,
+                  window[kCGWindowOwnerName as String] as? String != "Window Server"
+            else { return false }
+            if level == menuLevel { return true }
+            guard level >= statusLevel, level < menuLevel,
+                  let bounds = window[kCGWindowBounds as String] as? [String: CGFloat],
+                  let y = bounds["Y"], let height = bounds["Height"], height > 1
+            else { return false }
+            // CG 坐标原点在主屏左上角，y 向下；面板的上边贴着它所在屏幕的菜单栏下沿。
+            let mainHeight = NSScreen.screens.first?.frame.height ?? 0
+            return NSScreen.screens.contains { screen in
+                let top = mainHeight - screen.frame.maxY
+                return y >= top && y <= top + menuBarHeight + 4
+            }
+        }
     }
 
     // MARK: 提示气泡
@@ -380,14 +482,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let autoHide = NSMenu()
-        for (seconds, title) in [(0, "关闭"), (5, "5 秒"), (10, "10 秒"), (30, "30 秒")] {
-            let item = autoHide.addItem(withTitle: title, action: #selector(setAutoHide(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = seconds
-            item.state = seconds == autoHideDelay ? .on : .off
-        }
-        menu.addItem(withTitle: "自动收起", action: nil, keyEquivalent: "").submenu = autoHide
+        let autoHideItem = menu.addItem(withTitle: "用完自动收起", action: #selector(toggleAutoHide), keyEquivalent: "")
+        autoHideItem.target = self
+        autoHideItem.state = autoHide ? .on : .off
+        autoHideItem.toolTip = "光标离开菜单栏、也没有菜单或面板开着时，1 秒后收起"
 
         let spacing = NSMenu()
         let current = Spacing.current
@@ -409,9 +507,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         return menu
     }
 
-    @objc private func setAutoHide(_ sender: NSMenuItem) {
-        autoHideDelay = sender.tag
-        if !isHidden { show() } // 按新的时长重新计时
+    @objc private func toggleAutoHide() {
+        autoHide.toggle()
+        autoHideTask?.cancel()
+        if !isHidden { scheduleAutoHide() }
     }
 
     @objc private func setSpacing(_ sender: NSMenuItem) {
@@ -435,8 +534,10 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     @objc private func showHelp() {
         alert("使用说明", """
-        按住 ⌘ 拖动菜单栏图标，放到门左边的图标会被隐藏。
-        左键点击门：显示或隐藏。收起时点门左边的空白处也能显示。
+        按住 ⌘ 拖动菜单栏图标，放到门左边的图标会被隐藏。拖的时候隐藏的图标会先露出来。
+
+        展开：点门，或点门左边的空白处。
+        收起：再点门，或点菜单栏上别的地方；用完离开菜单栏，也会自动收起。
         右键点击门：设置。
 
         常驻后台、永远不想看到的图标，可以在“系统设置 → 菜单栏”里直接关掉。

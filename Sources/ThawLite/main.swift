@@ -78,6 +78,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 光标在门所在屏幕的菜单栏这一条里，并且菜单栏确实显示着。只有这时才放透明窗口。
     private var barRevealed = false
     private var pointerInBand = false
+    /// 光标进入菜单栏那一条的时刻。菜单栏可能藏着时（全屏 app），系统要光标停一会儿才把菜单栏放下来。
+    private var bandEnteredAt: ContinuousClock.Instant?
+    /// 这一下 ⌘ 按下算不算整理图标：按下时判断一次（见 dragCouldBeArranging），拖动中不再重判。
+    private var pressIsArranging = false
     private var lastDoorClick: ContinuousClock.Instant?
     /// 这么短时间内再点门，算作同一次点击。取系统的双击间隔，但不超过 0.4 秒，免得真想快速收回时没反应。
     private static var multiClickWindow: Duration { .milliseconds(Int(min(NSEvent.doubleClickInterval, 0.4) * 1000)) }
@@ -172,7 +176,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             let command = event.modifierFlags.contains(.command)
             MainActor.assumeIsolated {
                 guard let self else { return }
+                self.pressIsArranging = command && Self.isPointerInMenuBar() && self.dragCouldBeArranging()
                 if command {
+                    guard self.pressIsArranging else { return }
                     self.outsideClickTask?.cancel()
                     // 按住 ⌘ 是要拖图标整理：一按下就展开，开始拖之前隐藏区就已经在那儿了，落点不会在手底下移动。
                     // 展开着就别收：比如正要把右边的图标拖进抽屉，收起来目标位置就没了。
@@ -212,7 +218,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         dragMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDragged) { [weak self] event in
             guard event.modifierFlags.contains(.command) else { return }
             MainActor.assumeIsolated {
-                guard let self, Self.isPointerInMenuBar() else { return }
+                guard let self, Self.isPointerInMenuBar(), self.pressIsArranging else { return }
                 self.arranging = true
                 if self.isHidden { self.show() }
             }
@@ -399,12 +405,19 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 菜单栏可能藏着时（见 menuBarMayBeHidden）就不放：光标碰一下顶边不代表菜单栏已经出来了，
     /// 这时宁可让空白处按下时闪一下系统的高亮，也不能吞掉别的 app 的点击。点过门例外：点得到门，菜单栏一定显示着。
     private func pointerMoved() {
+        // 光标进入顶上那一条的时刻，按光标所在的屏幕算：全屏 app 里菜单栏藏着时，门的窗口不在任何屏幕上。
+        let mouse = NSEvent.mouseLocation
+        if let pointerScreen = NSScreen.screens.first(where: { Self.isPoint(mouse, on: $0) }),
+           mouse.y >= pointerScreen.frame.maxY - Self.menuBarHeight(on: pointerScreen) {
+            if bandEnteredAt == nil { bandEnteredAt = .now }
+        } else {
+            bandEnteredAt = nil
+        }
         guard let screen = toggle.button?.window?.screen else {
             barRevealed = false
             pointerInBand = false
             return alignCatcher()
         }
-        let mouse = NSEvent.mouseLocation
         let inBand = Self.isPoint(mouse, on: screen) && mouse.y >= screen.frame.maxY - Self.menuBarHeight(on: screen)
         let wasRevealed = barRevealed
         if !inBand {
@@ -416,6 +429,18 @@ final class Controller: NSObject, NSApplicationDelegate {
             barRevealed = !Self.menuBarMayBeHidden(on: screen)
         }
         if barRevealed != wasRevealed { alignCatcher() }
+    }
+
+    /// ⌘ 拖动是不是在整理菜单栏图标。菜单栏一定显示着时，在那一条里拖就是。可能藏着时（全屏 app 里内容一直铺到顶），
+    /// 在顶上 ⌘ 拖可能只是在 app 里选字、拖标签：要光标在那一条里停够菜单栏放下来的时间，而且是从状态栏图标那一段开始拖。
+    private func dragCouldBeArranging() -> Bool {
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { Self.isPoint(mouse, on: $0) }) else { return false }
+        if toggle.button?.window?.screen != nil, !Self.menuBarMayBeHidden(on: screen) { return true }
+        guard let since = bandEnteredAt, ContinuousClock.now - since >= .milliseconds(700) else { return false }
+        // 状态栏图标那一段：左边界项在这块屏幕上就以它为准；不在（菜单栏还没放下来，位置不可信）就只认屏幕右半边。
+        let edgeX = edge?.button?.window.flatMap { $0.screen == screen ? $0.frame.minX : nil }
+        return mouse.x >= (edgeX.map { $0 - 40 } ?? screen.frame.midX)
     }
 
     /// 不用任何权限能看到的三种情况（实测）：系统设置里开了自动隐藏菜单栏；前台 app 自己要求自动隐藏

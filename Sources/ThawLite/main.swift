@@ -53,11 +53,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         )
 
         show()
-        // 等状态栏项排好位置后再收起，否则判断不了分隔符在哪边。
-        Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            hide()
-        }
+        hideWhenSettled()
     }
 
     // MARK: 边界情况
@@ -78,9 +74,17 @@ final class Controller: NSObject, NSApplicationDelegate {
     @objc private func screensChanged() {
         guard isHidden else { return }
         show()
+        hideWhenSettled()
+    }
+
+    /// 刚启动或屏幕刚变化时，状态栏项的位置还没排好，判断不了分隔符在哪边。
+    /// 每半秒试一次，最多试 10 次；都不行就保持显示，交给自动收起以后再试。
+    private func hideWhenSettled() {
         Task {
-            try? await Task.sleep(for: .milliseconds(500))
-            hide()
+            for _ in 0 ..< 10 {
+                try? await Task.sleep(for: .milliseconds(500))
+                if isHidden || hide() { return }
+            }
         }
     }
 
@@ -105,13 +109,14 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 返回 false 表示分隔符位置不对，没有隐藏。
     @discardableResult
     private func hide() -> Bool {
-        autoHideTask?.cancel()
         // 分隔符跑到开关右边时，展开分隔符会把开关自己也挤出屏幕，这时保持显示。
+        // 没隐藏成功时不能取消自动收起，否则就再也不会自动收起了。
         guard
             let dividerWindow = divider.button?.window,
             let toggleFrame = toggle.button?.window?.frame,
             dividerWindow.frame.minX < toggleFrame.minX
         else { return false }
+        autoHideTask?.cancel()
 
         let screen = dividerWindow.screen ?? NSScreen.main
         let widths = Self.hiddenWidths(
@@ -171,10 +176,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .seconds(delay))
             while let self, !Task.isCancelled {
                 // 鼠标还在菜单栏上，或者有菜单开着，说明用户正在用，等会儿再收。
-                if !Self.isMenuBarInUse() {
-                    self.hide()
-                    return
-                }
+                // 分隔符位置不对时 hide() 会失败，也过一会儿再试。
+                if !Self.isMenuBarInUse(), self.hide() { return }
                 try? await Task.sleep(for: .seconds(2))
             }
         }

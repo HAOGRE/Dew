@@ -26,7 +26,6 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 以前按屏幕摘掉用不着的项、需要时再按原名字补回来，补回来的项会回到摘掉时的位置，
     /// 那时用户可能已经把图标拖到了那儿的右边，项就和门分开了，宽屏上藏不住（实测）。
     private var fillers = (0 ..< 4).map { _ in NSStatusBar.system.statusItem(withLength: Controller.restLength) }
-    private static let maxFillers = 4
     /// 补位项「收起来」时的长度。自己的间距是 0，长度 0 的项就是 0 宽，几项会报同一个位置，分不清谁挨着谁；留 1 点。
     nonisolated private static let restLength: CGFloat = 1
     /// 门的长度在图标之外再加多少：用户的图标间距，减去 4 个补位项占的 4 点（最多减掉左边那半个间距）。
@@ -83,7 +82,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var barRevealed = false
     private var pointerInBand = false
     /// 光标进入菜单栏那一条的时刻。菜单栏可能藏着时（全屏 app），系统要光标停一会儿才把菜单栏放下来。
-    private var bandEnteredAt: ContinuousClock.Instant?
+    private var bandEnteredAt: (screen: NSScreen, at: ContinuousClock.Instant)?
     /// 这一下 ⌘ 按下算不算整理图标：按下时判断一次（见 dragCouldBeArranging），拖动中不再重判。
     private var pressIsArranging = false
     private var lastDoorClick: ContinuousClock.Instant?
@@ -96,13 +95,13 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 收起时盖在空白上的透明窗口。按在状态栏项上，系统一定会画胶囊高亮；
     /// 按在这个窗口上，状态栏项根本收不到这次按下，也就不会亮。
     private lazy var catcher = ClickCatcher { [weak self] isRight in
-        if isRight { self?.showMenu() } else { self?.hiddenAreaClicked() }
+        if isRight { self?.hintDismissedByPress = nil; self?.showMenu() } else { self?.hiddenAreaClicked() }
     }
     /// 盖在门上的透明窗口。按下状态栏项，系统一定会在它周围画一段胶囊高亮，门也一样（逐帧看过：按住多久亮多久）。
     /// 让按下落在这个窗口上，门就不亮；门图标自己的开关淡化就是点击的反馈。按住 ⌘ 时让开，好拖动门。
     /// 它一直留在门上，只切换接不接点击，不反复加、撤窗口：在动画中加、撤窗口会让下一次展开变成原地淡入。
     private lazy var doorCatcher = ClickCatcher { [weak self] isRight in self?.doorPressed(isRight: isRight) }
-    /// 展开时盖在门左边那段空隙上：长度为 0 的补位项也有图标间距那么宽（间距 16 时 4 项共 64 点），
+    /// 展开时盖在门左边那几个补位项上：每项 1 点宽，4 项共 4 点，
     /// 按在上面系统照样画胶囊（实测）。这段空隙算门的一部分，按下就和点门一样。
     private lazy var gapCatcher = ClickCatcher { [weak self] isRight in self?.doorPressed(isRight: isRight) }
 
@@ -125,6 +124,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             if defaults.object(forKey: "seenApps") != nil {
                 defaults.set(defaults.integer(forKey: "layoutGeneration") + 1, forKey: "layoutGeneration")
                 defaults.set(true, forKey: "justRebuilt")
+                defaults.removeObject(forKey: "splitHintShown")
             }
             defaults.set(2, forKey: "itemSpacingScheme")
         }
@@ -312,9 +312,13 @@ final class Controller: NSObject, NSApplicationDelegate {
         leadCheckTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(700)) // 等这一轮重排和动画结束
             guard let self, !Task.isCancelled else { return }
+            // 这期间原地重算过（比如门挪了），等那一轮动画也放完再看，别直接放弃：之后可能再没有通知来触发检查。
+            while let lastApply, ContinuousClock.now - lastApply < .milliseconds(600) {
+                try? await Task.sleep(for: .milliseconds(200))
+                guard !Task.isCancelled, isHidden else { leadCheckTask = nil; return }
+            }
             leadCheckTask = nil
             guard isHidden, self.lastChain?.indices.first == lead,
-                  let lastApply, ContinuousClock.now - lastApply >= .milliseconds(600),
                   let window = fillers[lead].button?.window, !window.occlusionState.contains(.visible),
                   innerScale > 1.0 / 64
             else { return }
@@ -326,6 +330,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     @objc private func spaceChanged() {
         barRevealed = false
         pointerInBand = false
+        bandEnteredAt = nil // 切到全屏空间时光标可能本来就在顶上，菜单栏要重新等它放下来
         alignCatcher()
         pointerMoved() // 光标没动也重新判断一次
     }
@@ -369,7 +374,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         let mouse = NSEvent.mouseLocation
         if let pointerScreen = NSScreen.screens.first(where: { Self.isPoint(mouse, on: $0) }),
            mouse.y >= pointerScreen.frame.maxY - Self.menuBarHeight(on: pointerScreen) {
-            if bandEnteredAt == nil { bandEnteredAt = .now }
+            if bandEnteredAt?.screen != pointerScreen { bandEnteredAt = (pointerScreen, .now) }
         } else {
             bandEnteredAt = nil
         }
@@ -396,8 +401,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func dragCouldBeArranging() -> Bool {
         let mouse = NSEvent.mouseLocation
         guard let screen = NSScreen.screens.first(where: { Self.isPoint(mouse, on: $0) }) else { return false }
-        if toggle.button?.window?.screen != nil, !Self.menuBarMayBeHidden(on: screen) { return true }
-        guard let since = bandEnteredAt, ContinuousClock.now - since >= .milliseconds(700) else { return false }
+        if !Self.menuBarMayBeHidden(on: screen) { return true }
+        guard let entered = bandEnteredAt, entered.screen == screen, ContinuousClock.now - entered.at >= .milliseconds(700)
+        else { return false }
         // 状态栏图标那一段：左边界项在这块屏幕上就以它为准；不在（菜单栏还没放下来，位置不可信）就只认屏幕右半边。
         let edgeX = edge?.button?.window.flatMap { $0.screen == screen ? $0.frame.minX : nil }
         return mouse.x >= (edgeX.map { $0 - 40 } ?? screen.frame.midX)
@@ -407,7 +413,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// （比如 iTerm 的选项，系统的 presentationOptions 里能读到）；全屏 app（它的窗口盖住了菜单栏那一条）。
     private static func menuBarMayBeHidden(on screen: NSScreen) -> Bool {
         if UserDefaults.standard.bool(forKey: "_HIHideMenuBar") { return true }
-        if !NSApp.currentSystemPresentationOptions.isDisjoint(with: [.autoHideMenuBar, .hideMenuBar, .fullScreen]) { return true }
+        // .fullScreen 是前台 app 的，多显示器时别的屏幕上菜单栏照常显示；全屏按下面「窗口盖住菜单栏」逐屏判断。
+        if !NSApp.currentSystemPresentationOptions.isDisjoint(with: [.autoHideMenuBar, .hideMenuBar]) { return true }
         let mainHeight = NSScreen.screens.first?.frame.height ?? 0
         let top = mainHeight - screen.frame.maxY
         let band = CGRect(x: screen.frame.minX, y: top, width: screen.frame.width, height: menuBarHeight(on: screen) - 1)
@@ -503,7 +510,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         makeEdge()
         DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in self?.makeEdge() }
         // 有些 app 启动后过几秒才创建图标，所以至少展开 20 秒。
-        if isHidden { show(minimumDelay: 20) }
+        // 展开着也要重新计时：不然它可能下一秒就收起，图标还没建好就进了隐藏区，而这个 app 已经记成「见过」了。
+        show(minimumDelay: 20)
     }
 
     /// 屏幕变了，宽度要按新屏幕重新算。收起状态下原地重算，不先展开，被隐藏的图标就不会闪出来。
@@ -684,7 +692,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         isHidden = true
         apply(fillerLengths: lengths, symbol: "door.left.hand.closed", label: "显示隐藏的菜单栏图标")
-        alignCatcher() // 空隙那块马上让开（补位项要撑开了）；抽屉那块等动画放完 // 马上按新宽度铺（见 alignAreaCatcher），动画放完后 placeCatcher 再校正
+        alignCatcher() // 空隙那块马上让开（补位项要撑开了）；抽屉那块等动画放完，placeCatcher 再对准
         pointerMoved()
         placeCatcher()
         return true
@@ -723,13 +731,15 @@ final class Controller: NSObject, NSApplicationDelegate {
         alignGapCatcher()
     }
 
-    /// 展开时门左边连着的那串补位项（长度为 0，窗口位置这时是准的）。门和它们之间夹着别人的图标时，只盖补位项。
+    /// 展开时门左边连着的那串补位项（各 1 点宽，窗口位置这时是准的）。门和它们之间夹着别人的图标时，只盖补位项。
     private func alignGapCatcher() {
         guard !isHidden, barRevealed, let door = toggle.button?.window, door.occlusionState.contains(.visible)
         else { return gapCatcher.park() }
         // 展开动画放完之前补位项还在缩，位置不准，先不动（已经放好的位置一般没变，照样能接）。
         if let lastApply, ContinuousClock.now - lastApply < .milliseconds(600) {
-            return gapCatcher.isVisible && gapCatcher.frame.maxX <= door.frame.minX + 1 ? gapCatcher.resume() : gapCatcher.park()
+            let stillFlush = gapCatcher.isVisible && abs(gapCatcher.frame.maxX - door.frame.minX) <= 2
+                && abs(gapCatcher.frame.maxY - door.frame.maxY) <= 1
+            return stillFlush ? gapCatcher.resume() : gapCatcher.park()
         }
         var chain: NSRect?
         let frames = fillers.compactMap { item in item.length <= Self.restLength ? item.button?.window?.frame : nil }
@@ -743,7 +753,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 chain = frame
             }
         }
-        guard let chain, chain.width > 1 else { return gapCatcher.park() }
+        guard let chain, chain.width >= Self.restLength else { return gapCatcher.park() }
         gapCatcher.cover(chain, above: door)
     }
 
@@ -1063,7 +1073,8 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 点门：直接点在门上（按住 ⌘、或菜单栏可能藏着时），或者点在盖着门的透明窗口上。
     private func doorPressed(isRight: Bool) {
         lastDoorClickForOutside()
-        if pressOnlyDismissedHint() { return }
+        // 右键照样弹菜单（提示里正是让人右键点门）；只有左键才「只算关气泡」。
+        if pressOnlyDismissedHint(), !isRight { return }
         if isRight {
             showMenu()
         } else if let last = lastDoorClick, ContinuousClock.now - last < Self.multiClickWindow {
@@ -1126,7 +1137,10 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     /// 门左边一个挨一个的补位项有几个，全部 4 个才是完好的。收起时补位项的位置不可信，用上次收起时认出的那串。
     private func adjacentFillerCount() -> Int {
-        if isHidden { return lastChain?.indices.count ?? fillers.count }
+        // 刚展开、补位项还在往回缩时位置也不可信（窗口还宽，右边伸到门右边），同样用上次那串。
+        if isHidden || fillers.contains(where: { ($0.button?.window?.frame.width ?? 0) > 40 }) {
+            return lastChain?.indices.count ?? fillers.count
+        }
         guard let door = toggle.button?.window?.frame else { return fillers.count }
         // 从门左边最近的补位项数起（门和它之间夹一个图标不算拆散，那只要把图标往左挪一格），数连着的有几个。
         var right: CGFloat?
@@ -1235,10 +1249,11 @@ enum Spacing: String, CaseIterable {
 
     private static let keys = ["NSStatusItemSpacing", "NSStatusItemSelectionPadding"]
 
+    /// 和 Controller.userItemSpacing 一样先看本机、再看所有机器的设置。
     static var current: Spacing? {
-        let stored = CFPreferencesCopyValue(
-            keys[0] as CFString, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost
-        ) as? Int
+        let stored = [kCFPreferencesCurrentHost, kCFPreferencesAnyHost].lazy.compactMap { host in
+            CFPreferencesCopyValue(keys[0] as CFString, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, host) as? Int
+        }.first
         return allCases.first { $0.value == stored }
     }
 
@@ -1250,6 +1265,13 @@ enum Spacing: String, CaseIterable {
             )
         }
         CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesCurrentHost)
+        // 恢复系统默认时，所有机器那一层的设置也要清掉，否则读到的还是它。
+        if value == nil {
+            for key in Self.keys {
+                CFPreferencesSetValue(key as CFString, nil, kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+            }
+            CFPreferencesSynchronize(kCFPreferencesAnyApplication, kCFPreferencesCurrentUser, kCFPreferencesAnyHost)
+        }
     }
 }
 

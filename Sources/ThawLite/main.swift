@@ -45,7 +45,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var isHidden = false
     private var autoHideTask: Task<Void, Never>?
     private var appsObservation: NSKeyValueObservation?
-    private var hint: (popover: NSPopover, monitors: [Any])?
+    private var hint: (popover: NSPopover, monitors: [Any], timeout: Task<Void, Never>)?
+    /// 气泡是被哪一下按下关掉的：同一下落在门或抽屉上时只关气泡，不开关抽屉（不然想关提示，图标却跟着动了）。
+    private var hintDismissedByPress: ContinuousClock.Instant?
     /// 上次收起时用到的补位项，以及它们左边缘到门左边缘的距离（展开时测的）。
     /// 门的位置在收起前后不变，有了这两个值，收起状态下也能直接重算宽度，不用先展开。
     private var lastChain: (indices: [Int], span: CGFloat, gap: CGFloat)?
@@ -1019,28 +1021,50 @@ final class Controller: NSObject, NSApplicationDelegate {
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         // ThawLite 不在前台，transient 气泡不会因为点别处而关闭；抢前台又会打断用户。
         // 所以监听鼠标：在哪里按下都关掉（全局监听鼠标不需要辅助功能权限）。
+        // Esc 只有 ThawLite 在前台时收得到：监听别的 app 里的按键要「输入监控」权限，ThawLite 不要任何权限。
+        // 所以气泡过一会儿也会自己关掉。
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
         let global = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
             Task { @MainActor in self?.closeHint() }
         }
-        let local = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
-            self?.closeHint()
+        let local = NSEvent.addLocalMonitorForEvents(matching: mask.union(.keyDown)) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .keyDown {
+                guard event.keyCode == 53 else { return event } // Esc
+                closeHint()
+                return nil
+            }
+            closeHint(byPress: true)
             return event
         }
-        hint = (popover, [global, local].compactMap { $0 })
+        let timeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            if !Task.isCancelled { self?.closeHint() }
+        }
+        hint = (popover, [global, local].compactMap { $0 }, timeout)
     }
 
-    private func closeHint() {
+    private func closeHint(byPress: Bool = false) {
         guard let hint else { return }
         hint.popover.close()
         hint.monitors.forEach(NSEvent.removeMonitor)
+        hint.timeout.cancel()
         self.hint = nil
+        if byPress { hintDismissedByPress = .now }
+    }
+
+    /// 这一下按下刚刚关掉了提示气泡：只算关气泡。
+    private func pressOnlyDismissedHint() -> Bool {
+        guard let at = hintDismissedByPress else { return false }
+        hintDismissedByPress = nil
+        return ContinuousClock.now - at < .milliseconds(300)
     }
 
     // MARK: 点击与菜单
 
     @objc private func hiddenAreaClicked() {
         lastDoorClickForOutside()
+        if pressOnlyDismissedHint() { return }
         if isHidden { show() }
     }
 
@@ -1057,6 +1081,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 点门：直接点在门上（按住 ⌘、或菜单栏可能藏着时），或者点在盖着门的透明窗口上。
     private func doorPressed(isRight: Bool) {
         lastDoorClickForOutside()
+        if pressOnlyDismissedHint() { return }
         if isRight {
             showMenu()
         } else if let last = lastDoorClick, ContinuousClock.now - last < Self.multiClickWindow {

@@ -1,16 +1,19 @@
 import AppKit
 import ServiceManagement
 
-// ThawLite：把分隔符左边的菜单栏图标藏起来，点一下再显示。
-// 原理：分隔符本身也是一个状态栏项。把它（必要时连同门图标）撑宽，
+// ThawLite：把门图标左边的菜单栏图标藏起来，点一下门再显示。
+// 原理：门左边紧挨着两个看不见的状态栏项（分隔符和补位项）。把它们撑宽，
 // 它左边的图标就没有位置了，系统会把它们收起来；宽度恢复后图标就回来了。
 // 不同 macOS 版本的具体宽度见 hiddenWidths。
 
 @MainActor
 final class Controller: NSObject, NSApplicationDelegate {
-    // 新建的状态栏项会出现在已有项的左边，所以先建开关，再建分隔符。
+    // 同时新建的一组状态栏项，会按创建顺序从右往左紧挨着排（macOS 27.2 实测）。
+    // 所以依次创建门、分隔符、补位项，排出来就是 [补位项][分隔符][门]。
     private let toggle = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let divider = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    /// 看不见的补位项。和分隔符一起承担收起所需的宽度，门的宽度就永远不用变。
+    private let extender = NSStatusBar.system.statusItem(withLength: 0)
     private let defaults = UserDefaults.standard
     private var isHidden = false
     private var autoHideTask: Task<Void, Never>?
@@ -24,9 +27,12 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     override init() {
         super.init()
-        // 用户 ⌘ 拖动调整过的位置会按这两个名字保存下来。
-        toggle.autosaveName = "ThawLiteToggle"
-        divider.autosaveName = "ThawLiteDivider"
+        // 位置按这些名字保存。三项要一起新建才会挨在一起，
+        // 所以加入补位项时，三个名字一起换成了新的。
+        toggle.autosaveName = "ThawLite.Door"
+        divider.autosaveName = "ThawLite.Divider"
+        extender.autosaveName = "ThawLite.Extender"
+        extender.button?.isEnabled = false
 
         if let button = toggle.button {
             button.target = self
@@ -35,7 +41,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             // 收起时门图标会加宽，按下高亮会盖住一整段，所以不要高亮。
             (button.cell as? NSButtonCell)?.highlightsBy = []
         }
-        divider.button?.setAccessibilityLabel("ThawLite 分隔符")
+        // 分隔符和补位项都看不见：门本身就是边界，门左边的图标就是被隐藏的。
+        divider.length = 0
+        divider.button?.isEnabled = false
 
         // 第一次运行时，把正在运行的 app 都记为"见过"。
         if defaults.stringArray(forKey: "seenApps") == nil {
@@ -102,73 +110,92 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func show(minimumDelay: Int = 0) {
         autoHideTask?.cancel()
         isHidden = false
-        divider.button?.image = Self.dividerImage
-        apply(dividerLength: NSStatusItem.variableLength, toggleWidth: nil,
+        apply(dividerLength: 0, extenderLength: 0, toggleWidth: nil,
               symbol: "door.left.hand.open", label: "隐藏菜单栏图标")
         scheduleAutoHide(minimumDelay: minimumDelay)
     }
 
-    /// 返回 false 表示分隔符位置不对，没有隐藏。
+    /// 返回 false 表示门左边没有分隔符（门被拖走了），没有隐藏。
     @discardableResult
     private func hide() -> Bool {
-        // 分隔符跑到开关右边时，展开分隔符会把开关自己也挤出屏幕，这时保持显示。
         // 没隐藏成功时不能取消自动收起，否则就再也不会自动收起了。
         guard
-            let dividerWindow = divider.button?.window,
+            let dividerFrame = divider.button?.window?.frame,
             let toggleFrame = toggle.button?.window?.frame,
-            dividerWindow.frame.minX < toggleFrame.minX
+            dividerFrame.minX <= toggleFrame.minX
         else { return false }
         autoHideTask?.cancel()
 
-        let screen = dividerWindow.screen ?? NSScreen.main
+        // 两个看不见的项按位置分工：外侧的取半屏上限，紧挨门的那个补差额。
+        // 紧挨门的项收起后还留在菜单栏上，占住空位，系统就不会在门旁边放「«」。
+        // 补位项不在这一串里（被拖开了），就只能让门自己加宽来补：功能不受影响，只是切换时门会闪一下。
+        // 看不见的项也占约 2pt，加上项间距实测相差 4pt；真实图标至少 16pt 宽，
+        // 所以相差 8pt 以内就是紧挨着，中间不可能夹着别的图标。
+        let extenderFrame = extender.button?.window?.frame
+        let chained: Bool
+        let outerX: CGFloat
+        if let e = extenderFrame, e.minX < dividerFrame.minX {
+            chained = dividerFrame.minX - e.minX <= 8 && toggleFrame.minX - dividerFrame.minX <= 8
+            outerX = chained ? e.minX : dividerFrame.minX
+        } else if let e = extenderFrame {
+            chained = e.minX - dividerFrame.minX <= 8 && toggleFrame.minX - e.minX <= 8
+            outerX = dividerFrame.minX
+        } else {
+            chained = false
+            outerX = dividerFrame.minX
+        }
+        let screen = divider.button?.window?.screen ?? NSScreen.main
         let widths = Self.hiddenWidths(
-            dividerX: dividerWindow.frame.minX - (screen?.frame.minX ?? 0),
+            dividerX: outerX - (screen?.frame.minX ?? 0),
             narrowestScreen: NSScreen.screens.map(\.frame.width).min() ?? 0
         )
+        let extra = widths.extra ?? 0
+        let extenderIsOuter = chained && extenderFrame!.minX < dividerFrame.minX
         isHidden = true
-        apply(dividerLength: widths.divider, toggleWidth: widths.toggle,
+        apply(dividerLength: extenderIsOuter ? extra : widths.divider,
+              extenderLength: !chained ? 0 : extenderIsOuter ? widths.divider : extra,
+              toggleWidth: chained || extra == 0 ? nil : extra + NSStatusItem.squareLength,
               symbol: "door.left.hand.closed", label: "显示隐藏的菜单栏图标")
         return true
     }
 
-    /// 隐藏时分隔符和门图标各要多宽。toggle 为 nil 表示门图标保持正常宽度。
+    /// 隐藏时外侧那一项要多宽，以及还差多少要由紧挨门的那一项补上（nil 表示不差）。
     ///
     /// macOS 26：分隔符设成 10000 宽，它左边的图标就被挤出屏幕。
     ///
     /// macOS 27（在 27.2 上实测）：
     /// - 宽度超过半个屏幕的状态栏项会被系统直接忽略，不起任何作用。
     /// - 放不下的图标会被系统从最左边开始收起来，几个状态栏项的宽度是加在一起算的。
-    /// 所以分隔符取略小于半屏的宽度，不够的部分由紧挨着它右边的门图标补上。
-    /// 分隔符左边的空余空间不会超过分隔符左边缘的 x 坐标，
-    /// 两者宽度加起来不小于这个值，分隔符左边的图标就一定放不下，会被收起来。
-    /// 门图标只补差额，收起之后它自己通常还放得下，所以门图标会留在菜单栏上。
-    static func hiddenWidths(dividerX: CGFloat, narrowestScreen: CGFloat) -> (divider: CGFloat, toggle: CGFloat?) {
+    /// 所以外侧那一项取略小于半屏的宽度，不够的部分由紧挨门的那一项补上。
+    /// 左边的空余空间不会超过这一组左边缘的 x 坐标，宽度加起来不小于这个值，
+    /// 门左边的图标就一定放不下，会被收起来。
+    /// 差额不会超过半屏（门本身也占宽度），所以补位项也不会超过上限。
+    static func hiddenWidths(dividerX: CGFloat, narrowestScreen: CGFloat) -> (divider: CGFloat, extra: CGFloat?) {
         guard #available(macOS 27, *) else { return (10_000, nil) }
         let divider = (narrowestScreen / 2 - 10).rounded(.down)
         let shortfall = (dividerX - divider).rounded(.up)
-        return shortfall > 0 ? (divider, shortfall + NSStatusItem.squareLength) : (divider, nil)
+        return (divider, shortfall > 0 ? shortfall : nil)
     }
 
-    /// 系统会给状态栏项的宽度变化做动画，项里画的东西会跟着项的边缘一起移动。
-    /// 所以宽度要变的项先设成透明，等动画结束再显示出来，图标就不会乱飞。
-    /// 收起时分隔符一直透明（只保留图像，和 Thaw 的做法一致）。
-    private func apply(dividerLength: CGFloat, toggleWidth: CGFloat?, symbol: String, label: String) {
+    /// 分隔符和补位项什么都不画，宽度怎么变都看不见；门的宽度通常不变，所以不会动。
+    /// 只有补位项被拖开、只能让门加宽时，门的宽度才会变。系统会给宽度变化做动画，
+    /// 门的图标会跟着边缘移动，所以那时先把门设成透明，等动画结束再显示。
+    private func apply(dividerLength: CGFloat, extenderLength: CGFloat, toggleWidth: CGFloat?, symbol: String, label: String) {
         revealTask?.cancel()
         let toggleLength = toggleWidth ?? NSStatusItem.squareLength
-        divider.button?.alphaValue = 0
-        if toggle.length != toggleLength { toggle.button?.alphaValue = 0 }
-        toggle.button?.isHighlighted = false
+        let toggleResizes = toggle.length != toggleLength
+        if toggleResizes { toggle.button?.alphaValue = 0 }
 
         divider.length = dividerLength
+        extender.length = extenderLength
         toggle.length = toggleLength
         toggle.button?.image = Self.toggleImage(symbol: symbol, label: label, width: toggleWidth)
 
-        let showsDivider = !isHidden
+        guard toggleResizes else { return }
         revealTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(550))
             guard let self, !Task.isCancelled else { return }
             toggle.button?.alphaValue = 1
-            if showsDivider { divider.button?.alphaValue = 1 }
         }
     }
 
@@ -194,7 +221,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .seconds(delay))
             while let self, !Task.isCancelled {
                 // 鼠标还在菜单栏上，或者有菜单开着，说明用户正在用，等会儿再收。
-                // 分隔符位置不对时 hide() 会失败，也过一会儿再试。
+                // 门被拖到隐藏区左边时 hide() 会失败，也过一会儿再试。
                 if !Self.isMenuBarInUse(), self.hide() { return }
                 try? await Task.sleep(for: .seconds(2))
             }
@@ -213,16 +240,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         return windows.contains { $0[kCGWindowLayer as String] as? Int == menuLevel }
     }
 
-    private static let dividerImage: NSImage = {
-        let image = NSImage(size: NSSize(width: 6, height: 16), flipped: false) { _ in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: NSRect(x: 2, y: 2, width: 2, height: 12), xRadius: 1, yRadius: 1).fill()
-            return true
-        }
-        image.isTemplate = true
-        return image
-    }()
-
     // MARK: 点击与菜单
 
     @objc private func toggleClicked() {
@@ -237,7 +254,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         } else if isHidden {
             show()
         } else if !hide() {
-            alert("分隔符位置不对", "竖线分隔符需要在门图标左边。请按住 ⌘ 把它拖到门图标左边。")
+            alert("门图标的位置不对", "门图标被拖到了隐藏区的左边。请按住 ⌘ 把门图标往右拖回去一点。")
         }
     }
 
@@ -299,7 +316,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     @objc private func showHelp() {
         alert("使用说明", """
-        按住 ⌘ 拖动菜单栏图标，放到竖线分隔符左边的图标会被隐藏。
+        按住 ⌘ 拖动菜单栏图标，放到门图标左边的图标会被隐藏。
         左键点击门图标：显示或隐藏。右键点击：设置。
 
         常驻后台、永远不想看到的图标，可以在“系统设置 → 菜单栏”里直接关掉。

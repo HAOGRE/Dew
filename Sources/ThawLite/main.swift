@@ -32,7 +32,6 @@ final class Controller: NSObject, NSApplicationDelegate {
         toggle.autosaveName = "ThawLite.Door"
         divider.autosaveName = "ThawLite.Divider"
         extender.autosaveName = "ThawLite.Extender"
-        extender.button?.isEnabled = false
 
         if let button = toggle.button {
             button.target = self
@@ -42,8 +41,17 @@ final class Controller: NSObject, NSApplicationDelegate {
             (button.cell as? NSButtonCell)?.highlightsBy = []
         }
         // 分隔符和补位项都看不见：门本身就是边界，门左边的图标就是被隐藏的。
+        // 收起时它们撑满了门左边的空白。在上面按下鼠标，macOS 27 会画一整段胶囊高亮：
+        // 这是系统画的，按钮透明、禁用、窗口透明都去不掉（实测）。
+        // 所以让这片空白有意义：点它就展开被隐藏的图标，图标正好滑进这片位置。
         divider.length = 0
-        divider.button?.isEnabled = false
+        for button in [divider.button, extender.button].compactMap({ $0 }) {
+            button.target = self
+            button.action = #selector(hiddenAreaClicked)
+            (button.cell as? NSButtonCell)?.highlightsBy = []
+            button.alphaValue = 0
+            button.setAccessibilityElement(false)
+        }
 
         // 第一次运行时，把正在运行的 app 都记为"见过"。
         if defaults.stringArray(forKey: "seenApps") == nil {
@@ -241,6 +249,10 @@ final class Controller: NSObject, NSApplicationDelegate {
     }
 
     // MARK: 点击与菜单
+
+    @objc private func hiddenAreaClicked() {
+        if isHidden { show() }
+    }
 
     @objc private func toggleClicked() {
         let event = NSApp.currentEvent

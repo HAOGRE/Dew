@@ -259,15 +259,23 @@ final class Controller: NSObject, NSApplicationDelegate {
             defaults.removeObject(forKey: "justRebuilt")
             Task { [weak self] in
                 try? await Task.sleep(for: .seconds(1.5)) // 等门在菜单栏上排好
-                self?.showHint(justRebuilt ? """
+                self?.showHint(justRebuilt ? L("""
                 隐藏区已经重建好了。
                 按住 ⌘，把要藏的图标重新拖到门的左边。
-                """ : """
+                """, """
+                The hidden area has been rebuilt.
+                Hold ⌘ and drag the icons you want hidden back to the left of the door.
+                """) : L("""
                 按住 ⌘，把不常用的菜单栏图标拖到门的左边，
                 它们就会被藏起来。
 
                 点门：显示或隐藏　右键点门：设置
-                """)
+                """, """
+                Hold ⌘ and drag the menu bar icons you rarely use
+                to the left of the door to hide them.
+
+                Click the door: show or hide　Right-click: settings
+                """))
             }
         }
     }
@@ -582,7 +590,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         leadCheckTask = nil
         catcher.park()
         isHidden = false
-        apply(fillerLengths: fillers.map { _ in Self.restLength }, symbol: "door.left.hand.open", label: "隐藏菜单栏图标")
+        apply(fillerLengths: fillers.map { _ in Self.restLength }, symbol: "door.left.hand.open", label: L("隐藏菜单栏图标", "Hide menu bar icons"))
         alignCatcher()
         placeCatcher()
         scheduleAutoHide(minimumDelay: minimumDelay, waitForVisit: waitForVisit)
@@ -640,7 +648,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         let diagnose = userInitiated || needsArrangeCheck
         needsArrangeCheck = false
         if diagnose, toggleFrame.minX - nearest.frame.maxX > 2 {
-            showHint("门左边紧挨着的图标没有藏起来。\n按住 ⌘ 把它再往左拖一点就好。")
+            showHint(L("门左边紧挨着的图标没有藏起来。\n按住 ⌘ 把它再往左拖一点就好。",
+                       "The icon right next to the door isn’t hidden.\nHold ⌘ and drag it a little further left."))
         } else if diagnose, chain.count < fillers.count,
                   chain.count == 1 ? !splitHintShownThisLaunch : !defaults.bool(forKey: "splitHintShown") {
             // 有图标被拖进了补位项中间，或者门被拖过了几个补位项：能用的补位项少了，
@@ -648,7 +657,8 @@ final class Controller: NSObject, NSApplicationDelegate {
             // 看不见的项没法拖回去，只能整组重建。只剩一个时每次启动提醒一次，否则只提醒一次。
             defaults.set(true, forKey: "splitHintShown")
             splitHintShownThisLaunch = true
-            showHint("隐藏区的边界被拆散了，有时可能藏不全。\n右键点门，选「修复隐藏区…」可以重建。")
+            showHint(L("隐藏区的边界被拆散了，有时可能藏不全。\n右键点门，选「修复隐藏区…」可以重建。",
+                       "The edge of the hidden area got split up, so some icons may not hide.\nRight-click the door and choose “Repair Hidden Area…” to rebuild it."))
         }
         return true
     }
@@ -691,7 +701,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             lengths[lead] = (lengths[lead] * innerScale).rounded(.down)
         }
         isHidden = true
-        apply(fillerLengths: lengths, symbol: "door.left.hand.closed", label: "显示隐藏的菜单栏图标")
+        apply(fillerLengths: lengths, symbol: "door.left.hand.closed", label: L("显示隐藏的菜单栏图标", "Show hidden menu bar icons"))
         alignCatcher() // 空隙那块马上让开（补位项要撑开了）；抽屉那块等动画放完，placeCatcher 再对准
         pointerMoved()
         placeCatcher()
@@ -890,7 +900,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             }
         }
         toggle.button?.setAccessibilityLabel(label)
-        toggle.button?.toolTip = "\(label)\n右键：设置"
+        toggle.button?.toolTip = "\(label)\n" + L("右键：设置", "Right-click: Settings")
     }
 
     /// 用完就收：光标离开菜单栏、也没有菜单或面板开着，持续 1 秒就收起。
@@ -1093,7 +1103,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
-    static let doorTooFarLeftHint = "门被拖到了隐藏区的左边，没法收起。\n按住 ⌘ 把门往右拖回去一点就好。"
+    static let doorTooFarLeftHint = L("门被拖到了隐藏区的左边，没法收起。\n按住 ⌘ 把门往右拖回去一点就好。",
+                                      "The door was dragged left of the hidden area, so it can’t hide.\nHold ⌘ and drag the door back to the right a little.")
 
     /// 临时挂上菜单再模拟点击，菜单由系统按菜单栏的标准位置和样式从门下面弹出，
     /// 返回后摘掉，否则左键也会弹菜单。
@@ -1106,10 +1117,11 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let autoHideItem = menu.addItem(withTitle: "用完自动收起", action: #selector(toggleAutoHide), keyEquivalent: "")
+        let autoHideItem = menu.addItem(withTitle: L("用完自动收起", "Hide Automatically"), action: #selector(toggleAutoHide), keyEquivalent: "")
         autoHideItem.target = self
         autoHideItem.state = autoHide ? .on : .off
-        autoHideItem.toolTip = "光标离开菜单栏、也没有菜单或面板开着时，1 秒后收起"
+        autoHideItem.toolTip = L("光标离开菜单栏、也没有菜单或面板开着时，1 秒后收起",
+                                 "Hide 1 second after the pointer leaves the menu bar and no menu or panel is open")
 
         let spacing = NSMenu()
         let current = Spacing.current
@@ -1119,19 +1131,19 @@ final class Controller: NSObject, NSApplicationDelegate {
             item.representedObject = preset.rawValue
             item.state = preset == current ? .on : .off
         }
-        menu.addItem(withTitle: "图标间距", action: nil, keyEquivalent: "").submenu = spacing
+        menu.addItem(withTitle: L("图标间距", "Icon Spacing"), action: nil, keyEquivalent: "").submenu = spacing
 
         if adjacentFillerCount() < fillers.count {
-            menu.addItem(withTitle: "修复隐藏区…", action: #selector(rebuildLayout), keyEquivalent: "").target = self
+            menu.addItem(withTitle: L("修复隐藏区…", "Repair Hidden Area…"), action: #selector(rebuildLayout), keyEquivalent: "").target = self
         }
 
-        let login = menu.addItem(withTitle: "开机启动", action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
+        let login = menu.addItem(withTitle: L("开机启动", "Launch at Login"), action: #selector(toggleLaunchAtLogin), keyEquivalent: "")
         login.target = self
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
 
         menu.addItem(.separator())
-        menu.addItem(withTitle: "使用说明", action: #selector(showHelp), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "退出侧幕", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: L("使用说明", "How to Use"), action: #selector(showHelp), keyEquivalent: "").target = self
+        menu.addItem(withTitle: L("退出侧幕", "Quit Dew"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return menu
     }
 
@@ -1159,10 +1171,11 @@ final class Controller: NSObject, NSApplicationDelegate {
     @objc private func rebuildLayout() {
         NSApp.activate()
         let alert = NSAlert()
-        alert.messageText = "修复隐藏区？"
-        alert.informativeText = "门和看不见的边界会重建，排到菜单栏图标的最左边。之后要按住 ⌘，把想藏的图标重新拖到门的左边。"
-        alert.addButton(withTitle: "修复")
-        alert.addButton(withTitle: "取消")
+        alert.messageText = L("修复隐藏区？", "Repair the hidden area?")
+        alert.informativeText = L("门和看不见的边界会重建，排到菜单栏图标的最左边。之后要按住 ⌘，把想藏的图标重新拖到门的左边。",
+                                  "The door and its invisible edge are rebuilt at the far left of your menu bar icons. Afterwards, hold ⌘ and drag the icons you want hidden back to the left of the door.")
+        alert.addButton(withTitle: L("修复", "Repair"))
+        alert.addButton(withTitle: L("取消", "Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         defaults.set(defaults.integer(forKey: "layoutGeneration") + 1, forKey: "layoutGeneration")
         defaults.set(true, forKey: "justRebuilt")
@@ -1187,7 +1200,7 @@ final class Controller: NSObject, NSApplicationDelegate {
               preset != Spacing.current
         else { return }
         preset.apply()
-        alert("图标间距已保存", "注销并重新登录后生效。")
+        alert(L("图标间距已保存", "Icon spacing saved"), L("注销并重新登录后生效。", "It takes effect after you log out and back in."))
     }
 
     @objc private func toggleLaunchAtLogin() {
@@ -1199,12 +1212,12 @@ final class Controller: NSObject, NSApplicationDelegate {
                 try service.register()
             }
         } catch {
-            alert("无法修改开机启动", error.localizedDescription)
+            alert(L("无法修改开机启动", "Couldn’t change Launch at Login"), error.localizedDescription)
         }
     }
 
     @objc private func showHelp() {
-        alert("使用说明", """
+        alert(L("使用说明", "How to Use"), L("""
         按住 ⌘ 拖动菜单栏图标，放到门左边的图标会被隐藏。拖的时候隐藏的图标会先露出来。
 
         展开：点门，或点门左边的空白处。
@@ -1212,7 +1225,15 @@ final class Controller: NSObject, NSApplicationDelegate {
         右键点击门：设置。
 
         常驻后台、永远不想看到的图标，可以在“系统设置 → 菜单栏”里直接关掉。
-        """)
+        """, """
+        Hold ⌘ and drag menu bar icons: icons placed left of the door are hidden. While you drag, the hidden icons show up first.
+
+        Show: click the door, or the empty space left of it.
+        Hide: click the door again, or anywhere else in the menu bar; it also hides by itself when you leave the menu bar.
+        Right-click the door: settings.
+
+        Icons you never want to see can be turned off in System Settings → Menu Bar.
+        """))
     }
 
     private func alert(_ title: String, _ message: String) {
@@ -1232,9 +1253,9 @@ enum Spacing: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .compact: "紧凑"
-        case .medium: "适中"
-        case .system: "系统默认"
+        case .compact: L("紧凑", "Compact")
+        case .medium: L("适中", "Medium")
+        case .system: L("系统默认", "System Default")
         }
     }
 
@@ -1341,6 +1362,11 @@ final class ClickCatcher: NSPanel {
         override func mouseDown(with event: NSEvent) { onPress(event.modifierFlags.contains(.control)) }
         override func rightMouseDown(with event: NSEvent) { onPress(true) }
     }
+}
+
+/// 界面文字跟随系统语言：系统首选中文时用中文，其余用英文。按 app 自带的本地化（en、zh-Hans）来选，不用另设语言选项。
+func L(_ chinese: String, _ english: String) -> String {
+    Bundle.main.preferredLocalizations.first?.hasPrefix("zh") == true ? chinese : english
 }
 
 // 要在建任何状态栏项之前写进 Dew 自己的偏好设置（比全局设置优先），见文件开头的说明。

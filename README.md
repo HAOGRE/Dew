@@ -7,68 +7,72 @@ English | [简体中文](README.zh-CN.md)
 ![Universal](https://img.shields.io/badge/Apple%20silicon%20%2B%20Intel-universal-lightgrey?style=for-the-badge)
 ![MIT License](https://img.shields.io/badge/license-MIT-green?style=for-the-badge)
 
-**Dew hides the menu bar icons you rarely use behind a single door icon. Click the door to bring them back.**
-It is a lightweight, free and open-source alternative to menu bar managers like **Bartender**, **Ice**, **Thaw** and **Hidden Bar**, for people who want a clean menu bar without granting any permissions.
+**Dew hides the menu bar icons you rarely use behind a calm side curtain. Click once to bring them back.**
+It is a lightweight, free and open-source alternative to menu bar managers like **Bartender**, **Ice**, **Thaw** and **Hidden Bar**, built for people who want a clean menu bar without granting any system permissions.
 
 - **No permissions at all**: no Accessibility, no Screen Recording, no Input Monitoring
-- **No divider**: the door itself is the boundary, and it never moves or jumps
-- **Tiny**: about 220 KB to download; one Swift source file, no third-party libraries, no private APIs
+- **No permanent divider**: the toggle icon itself is the boundary, and its position never moves or jumps
+- **Four crisp vector icon styles**: **Door**, **Pocket (`⫿`)**, **Dewdrop**, and **Dots (`•••`)** — switch anytime from the right-click menu
+- **Tiny & self-contained**: ~1 MB universal DMG (including full Retina Liquid Glass app icon); entire app logic in one Swift file ([`Sources/Dew/Dew.swift`](Sources/Dew/Dew.swift)), zero third-party libraries, zero private APIs
 - **macOS 26 and macOS 27**, universal binary for Apple silicon and Intel
-- **Follows your system language** (English / 简体中文)
+- **Follows your system language** (English: **Dew** / 简体中文: **侧幕**)
 
 ## Download and install
 
-1. Download `Dew-x.y.z.dmg` from [**Releases**](https://github.com/HAOGRE/Dew/releases/latest), open it, and drag **Dew** into **Applications**.
-2. Dew is not notarized by Apple, so the first launch is blocked with an "unverified developer" message.
+1. Download `Dew-x.y.z.dmg` from [**Releases**](https://github.com/HAOGRE/Dew/releases/latest), open it, and drag **Dew** into **Applications** (displayed as **侧幕** on Simplified Chinese systems).
+2. Dew is not notarized by Apple, so the first launch shows an "unverified developer" prompt.
    Open **System Settings → Privacy & Security** and click **Open Anyway** near the bottom.
-   Or run this once in Terminal: `xattr -dr com.apple.quarantine /Applications/Dew.app`
-3. Optional: right-click the door → **Launch at Login**.
+   Or run once in Terminal: `xattr -dr com.apple.quarantine /Applications/Dew.app`
+3. Optional: right-click the Dew icon → **Launch at Login**.
 
-Run Dew from **Applications**. macOS remembers menu bar positions per app location: if you later move Dew.app to another folder, the door starts over at the far left (right-click it → **Repair Hidden Area…** if needed, then ⌘-drag your icons back).
+Run Dew from **Applications**. macOS remembers menu bar positions per app path: moving `Dew.app` later makes its status item start over at the far left (right-click it → **Repair Hidden Area…** if needed, then ⌘-drag your icons back).
 
 ## How to use
 
-1. A door icon appears in the menu bar. **Hold ⌘ and drag** any icon to the left of the door to hide it.
-2. **Click the door** (or the empty space left of it) to show the hidden icons. Click it again, or anywhere else in the menu bar, to hide them.
-3. With **Hide Automatically** on, they hide again one second after you leave the menu bar.
-4. **Right-click the door** for settings: Hide Automatically, Icon Spacing, Launch at Login.
+1. A toggle icon appears at the left of your menu bar icons on first launch. **Hold ⌘ and drag** icons you rarely use **to the left of Dew** to hide them *(drag icons left — don't drag Dew itself to the right)*.
+2. While holding **⌘** in the menu bar, hidden icons automatically expand and a subtle `1pt` boundary mark appears so you can see the exact threshold.
+3. **Click Dew** (or the empty space left of it) to reveal hidden icons. Click it again, or click empty space outside the drawer, to hide them.
+4. With **Hide Automatically** on, hidden icons slide away 1 second after your pointer leaves the menu bar (never while a menu or menu-bar popover is open).
+5. **Right-click Dew** for settings: Hide Automatically, **Icon Style** (*Door / Pocket / Dewdrop / Dots*), **Icon Spacing** (*Compact / Medium / System Default*), Repair Hidden Area (shown automatically whenever needed), and Launch at Login.
 
-While you ⌘-drag in the menu bar, hidden icons show up so you can drag them in and out.
-When a new app puts its icon in the menu bar for the first time, Dew shows the hidden icons for 20 seconds so you notice it.
+When a newly launched app places an icon in the menu bar for the first time, Dew automatically expands for 20 seconds so you don't miss it.
 
 ## Dew vs. Bartender, Ice, Thaw and Hidden Bar
 
 | | Dew | Bartender | Ice / Thaw | Hidden Bar |
 |---|---|---|---|---|
 | Price | Free, open source | Paid | Free, open source | Free, open source |
-| System permissions | None | Accessibility and more | Accessibility and more | None |
+| System permissions | None | Accessibility + Screen Recording | Accessibility + Screen Recording | None |
+| Visible divider bar | None | Optional | Optional | Required (`\|`) |
 
-What makes Dew different: no visible divider (the door is the boundary), the door never moves, the download is about 220 KB, and the whole app is one readable source file.
+Dew deliberately does one thing well: hide and show. It has no always-hidden second bar, no global hotkey, and never moves other apps' icons behind your back. Icons you never want to see at all can be turned off directly in **System Settings → Menu Bar**.
 
-Dew deliberately does one thing: hide and show. It has no always-hidden section, no global hotkey, and it never moves icons for you. If you need those features, Bartender and Ice / Thaw are great choices.
-
-## Build from source
+## Build & test from source
 
 ```sh
+swift test     # runs the unit test suite (layout geometry, multi-display math, ghost shield, icon styles)
 ./build.sh     # builds build/Dew.app
 ./release.sh   # builds the universal DMG in dist/
 ```
 
 Requires Xcode / Swift 6.2 or later.
 
-## License
-
-[MIT](LICENSE)
-
 ## How it works
 
-Dew creates a door status item plus a few invisible spacer items to its left. To hide, it widens the spacers until macOS has no room for the icons beyond them; to show, it shrinks them to 1 point. Everything uses public AppKit APIs. Every design decision, with the measurements behind it (animations, the click highlight, notched displays, multiple displays, full-screen apps), is documented in the [Chinese README](README.zh-CN.md) and in comments in [`Sources/Dew/main.swift`](Sources/Dew/main.swift).
+Dew places a fixed-width toggle item in `NSStatusBar.system` with four `1pt` invisible spacer items immediately to its left (using a per-app `NSStatusItemSpacing = 0` preference so expanded icons sit flush against the toggle with no gap). To hide, Dew widens the spacers (respecting macOS 27's half-screen per-item width cap across multi-display and notched setups) in a two-step choreography so icons smoothly slide left without flashing macOS's `«` overflow mark; to show, it shrinks them back to `1pt`.
+
+Transparent non-activating `ClickCatcher` panels suppress macOS 27's status-item capsule press highlight, let you click the empty space left of the toggle to expand, and shield fading icons during the `0.7s` slide-out window (across both manual clicks and auto-hide) so clicking recently vacated space reopens the drawer instead of triggering a half-faded icon's popover. Every measurement and edge case is documented in [README.zh-CN.md](README.zh-CN.md) and [`Sources/Dew/Dew.swift`](Sources/Dew/Dew.swift).
 
 ## Known limitations
 
-- Tested on macOS 27.2; macOS 26 support uses the long-standing approach other menu bar hiders use but is not tested on real hardware.
-- Not tested on a MacBook with a notch or on real external displays (virtual displays only).
-- Esc closes Dew's hint bubble only while Dew is the active app (watching keys in other apps would need Input Monitoring permission).
+- **Full-screen apps & auto-hidden menu bar**: transparent click-catcher overlays step aside whenever the menu bar may hide so they never intercept clicks meant for app content; pressing Dew or the empty bar in full-screen shows macOS's native capsule highlight. Holding **⌘** also steps aside so native dragging works.
+- **Crowded narrow screens**: if a narrow display (e.g. 1280pt wide) cannot fit all expanded icons at once, macOS places the overflow into its native `«` menu while keeping Dew's toggle visible.
+- **Dismissing hint bubbles with Esc**: `Esc` closes Dew's hint popover only while Dew is the active app (global key listening would require Input Monitoring permission; hints also close on click or after 20 seconds).
+- **Hardware coverage**: verified frame-by-frame on macOS 27.2 (including virtual 2560pt/3600pt multi-display setups and resolution switches); macOS 26 fallback and physical notched MacBooks rely on public AppKit geometry APIs (`auxiliaryTopRightArea`).
+
+## License
+
+[MIT](LICENSE)
 
 ---
 

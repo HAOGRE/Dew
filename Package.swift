@@ -5,6 +5,7 @@ let package = Package(
     name: "Dew",
     platforms: [.macOS(.v26)],
     targets: [
-        .executableTarget(name: "Dew")
+        .executableTarget(name: "Dew"),
+        .testTarget(name: "DewTests", dependencies: ["Dew"]),
     ]
 )

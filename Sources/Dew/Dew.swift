@@ -19,6 +19,7 @@ enum IconStyle: String, CaseIterable {
     case pocket
     case dewdrop
     case dots
+    case chevron
 
     var title: String {
         switch self {
@@ -26,95 +27,111 @@ enum IconStyle: String, CaseIterable {
         case .pocket: L("吞吐舱", "Pocket")
         case .dewdrop: L("露珠", "Dewdrop")
         case .dots: L("圆点", "Dots")
+        case .chevron: L("箭头", "Chevron")
         }
     }
 
+    /// 统一封装在 16×16pt NSCustomImageRep 模板画布内（不直接暴露 NSImageSymbolRepProvider），
+    /// 既保证菜单栏与 NSMenu 内各样式光学中心与列宽 100% 一致，也避免被 macOS 27 的自动隐藏符号策略吞掉。
     func image(isOpen: Bool, label: String) -> NSImage {
-        let result: NSImage
-        switch self {
-        case .door:
-            let name = isOpen ? "door.left.hand.open" : "door.left.hand.closed"
-            result = NSImage(systemSymbolName: name, accessibilityDescription: label) ?? Self.drawPocket(isOpen: isOpen)
-        case .pocket:
-            result = Self.drawPocket(isOpen: isOpen)
-        case .dewdrop:
-            let name = isOpen ? "drop" : "drop.fill"
-            let config = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
-            result = NSImage(systemSymbolName: name, accessibilityDescription: label)?.withSymbolConfiguration(config)
-                ?? Self.drawPocket(isOpen: isOpen)
-        case .dots:
-            result = Self.drawDots(isOpen: isOpen)
-        }
-        result.isTemplate = true
-        result.accessibilityDescription = label
-        return result
-    }
-
-    /// 吞吐舱（⫿ ↔ ]）：收起时是闭合圆角舱体，展开时是朝左张开的横向右卡槽，空间方向与图标左进左出完全顺向。
-    private static func drawPocket(isOpen: Bool) -> NSImage {
         let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
-            let lw: CGFloat = 1.25
-            if !isOpen {
-                NSColor.black.setStroke()
-                let box = NSBezierPath(roundedRect: NSRect(x: 3.375, y: 2.125, width: 9.25, height: 11.75), xRadius: 2.1, yRadius: 2.1)
-                box.lineWidth = lw
-                box.stroke()
-                let inner = NSBezierPath()
-                inner.move(to: NSPoint(x: 6.375, y: 4.8))
-                inner.line(to: NSPoint(x: 6.375, y: 11.2))
-                inner.lineWidth = lw
-                inner.lineCapStyle = .round
-                inner.stroke()
-            } else {
-                NSColor.black.setStroke()
-                let path = NSBezierPath()
-                let r: CGFloat = 2.1
-                let leftX: CGFloat = 6.5
-                let rightX: CGFloat = 12.625
-                let bottomY: CGFloat = 2.125
-                let topY: CGFloat = 13.875
-                path.move(to: NSPoint(x: leftX, y: topY))
-                path.line(to: NSPoint(x: rightX - r, y: topY))
-                path.appendArc(withCenter: NSPoint(x: rightX - r, y: topY - r), radius: r, startAngle: 90, endAngle: 0, clockwise: true)
-                path.line(to: NSPoint(x: rightX, y: bottomY + r))
-                path.appendArc(withCenter: NSPoint(x: rightX - r, y: bottomY + r), radius: r, startAngle: 0, endAngle: -90, clockwise: true)
-                path.line(to: NSPoint(x: leftX, y: bottomY))
-                path.lineWidth = lw
-                path.lineCapStyle = .round
-                path.stroke()
-
-                NSColor.black.withAlphaComponent(0.45).setStroke()
-                let inner = NSBezierPath()
-                inner.move(to: NSPoint(x: 4.375, y: 5.2))
-                inner.line(to: NSPoint(x: 4.375, y: 10.8))
-                inner.lineWidth = lw
-                inner.lineCapStyle = .round
-                inner.stroke()
+            switch self {
+            case .door:
+                let name = isOpen ? "door.left.hand.open" : "door.left.hand.closed"
+                let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+                if let sym = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+                    Self.drawCentered(sym)
+                } else {
+                    Self.strokePocket(isOpen: isOpen)
+                }
+            case .pocket:
+                Self.strokePocket(isOpen: isOpen)
+            case .dewdrop:
+                let name = isOpen ? "drop" : "drop.fill"
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12.5, weight: .regular)
+                if let sym = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+                    Self.drawCentered(sym)
+                } else {
+                    Self.strokePocket(isOpen: isOpen)
+                }
+            case .dots:
+                Self.fillDots(isOpen: isOpen)
+            case .chevron:
+                let name = isOpen ? "chevron.right" : "chevron.left"
+                let cfg = NSImage.SymbolConfiguration(pointSize: 12, weight: .medium)
+                if let sym = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(cfg) {
+                    Self.drawCentered(sym)
+                } else {
+                    Self.strokePocket(isOpen: isOpen)
+                }
             }
             return true
         }
         img.isTemplate = true
+        img.accessibilityDescription = label
         return img
+    }
+
+    private static func drawCentered(_ symbol: NSImage) {
+        let s = symbol.size
+        symbol.draw(in: NSRect(x: (16 - s.width) / 2, y: (16 - s.height) / 2, width: s.width, height: s.height))
+    }
+
+    /// 吞吐舱（⫿ ↔ ]）：收起时是闭合圆角舱体，展开时是朝左张开的横向右卡槽，2x Retina 半点坐标对齐。
+    private static func strokePocket(isOpen: Bool) {
+        let lw: CGFloat = 1.35
+        if !isOpen {
+            NSColor.black.setStroke()
+            let box = NSBezierPath(roundedRect: NSRect(x: 3.5, y: 2.5, width: 9.0, height: 11.0), xRadius: 2.2, yRadius: 2.2)
+            box.lineWidth = lw
+            box.stroke()
+            let inner = NSBezierPath()
+            inner.move(to: NSPoint(x: 6.5, y: 5.2))
+            inner.line(to: NSPoint(x: 6.5, y: 10.8))
+            inner.lineWidth = lw
+            inner.lineCapStyle = .round
+            inner.stroke()
+        } else {
+            NSColor.black.setStroke()
+            let path = NSBezierPath()
+            let r: CGFloat = 2.2
+            let leftX: CGFloat = 6.5
+            let rightX: CGFloat = 12.5
+            let bottomY: CGFloat = 2.5
+            let topY: CGFloat = 13.5
+            path.move(to: NSPoint(x: leftX, y: topY))
+            path.line(to: NSPoint(x: rightX - r, y: topY))
+            path.appendArc(withCenter: NSPoint(x: rightX - r, y: topY - r), radius: r, startAngle: 90, endAngle: 0, clockwise: true)
+            path.line(to: NSPoint(x: rightX, y: bottomY + r))
+            path.appendArc(withCenter: NSPoint(x: rightX - r, y: bottomY + r), radius: r, startAngle: 0, endAngle: -90, clockwise: true)
+            path.line(to: NSPoint(x: leftX, y: bottomY))
+            path.lineWidth = lw
+            path.lineCapStyle = .round
+            path.stroke()
+
+            NSColor.black.withAlphaComponent(0.42).setStroke()
+            let inner = NSBezierPath()
+            inner.move(to: NSPoint(x: 4.25, y: 5.5))
+            inner.line(to: NSPoint(x: 4.25, y: 10.5))
+            inner.lineWidth = lw
+            inner.lineCapStyle = .round
+            inner.stroke()
+        }
     }
 
     /// 圆点（••• ↔ •）：收起时浓缩为三颗圆点，展开时化作一颗安静的分界锚点。
-    private static func drawDots(isOpen: Bool) -> NSImage {
-        let img = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { _ in
-            if !isOpen {
-                NSColor.black.setFill()
-                for x: CGFloat in [3.5, 8.0, 12.5] {
-                    let r: CGFloat = 1.3
-                    NSBezierPath(ovalIn: NSRect(x: x - r, y: 8.0 - r, width: r * 2, height: r * 2)).fill()
-                }
-            } else {
-                NSColor.black.withAlphaComponent(0.68).setFill()
-                let r: CGFloat = 1.4
-                NSBezierPath(ovalIn: NSRect(x: 8.0 - r, y: 8.0 - r, width: r * 2, height: r * 2)).fill()
+    private static func fillDots(isOpen: Bool) {
+        if !isOpen {
+            NSColor.black.setFill()
+            for x: CGFloat in [3.5, 8.0, 12.5] {
+                let r: CGFloat = 1.35
+                NSBezierPath(ovalIn: NSRect(x: x - r, y: 8.0 - r, width: r * 2, height: r * 2)).fill()
             }
-            return true
+        } else {
+            NSColor.black.withAlphaComponent(0.7).setFill()
+            let r: CGFloat = 1.45
+            NSBezierPath(ovalIn: NSRect(x: 8.0 - r, y: 8.0 - r, width: r * 2, height: r * 2)).fill()
         }
-        img.isTemplate = true
-        return img
     }
 }
 
@@ -1567,6 +1584,23 @@ final class Controller: NSObject, NSApplicationDelegate {
         toggle.menu = nil
     }
 
+    static func makeIconStyleSubmenu(active: IconStyle, target: AnyObject?, action: Selector?) -> NSMenu {
+        let styles = NSMenu()
+        for style in IconStyle.allCases {
+            let item = styles.addItem(withTitle: style.title, action: action, keyEquivalent: "")
+            item.target = target
+            item.representedObject = style.rawValue
+            item.image = style.image(isOpen: false, label: style.title)
+            // macOS 27 起 NSMenuItem 默认 preferredImageVisibility = .automatic，会自动隐藏 SF Symbols 及选中态（.on）的图标，
+            // 导致部分行缺图标、文字左右参差不齐；显式设为 .visible 让每一行始终保留 16×16 图标列并严格对齐。
+            if #available(macOS 27.0, *) {
+                item.preferredImageVisibility = .visible
+            }
+            item.state = style == active ? .on : .off
+        }
+        return styles
+    }
+
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
 
@@ -1576,15 +1610,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         autoHideItem.toolTip = L("光标离开菜单栏、也没有菜单或面板开着时，1 秒后收起",
                                  "Hide 1 second after the pointer leaves the menu bar and no menu or panel is open")
 
-        let styles = NSMenu()
-        let activeStyle = iconStyle
-        for style in IconStyle.allCases {
-            let item = styles.addItem(withTitle: style.title, action: #selector(setIconStyle(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = style.rawValue
-            item.image = style.image(isOpen: false, label: style.title)
-            item.state = style == activeStyle ? .on : .off
-        }
+        let styles = Self.makeIconStyleSubmenu(active: iconStyle, target: self, action: #selector(setIconStyle(_:)))
         menu.addItem(withTitle: L("图标样式", "Icon Style"), action: nil, keyEquivalent: "").submenu = styles
 
         let spacing = NSMenu()
@@ -1721,7 +1747,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
         展开：点开关，或点左边的空白处。
         收起：再点开关，或点菜单栏上别的地方；用完离开菜单栏，也会自动收起。
-        右键点击：设置、切换图标样式（门 / 吞吐舱 / 露珠 / 圆点）。
+        右键点击：设置、切换图标样式（门 / 吞吐舱 / 露珠 / 圆点 / 箭头）。
 
         常驻后台、永远不想看到的图标，可以在“系统设置 → 菜单栏”里直接关掉。
         """, """
@@ -1729,7 +1755,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
         Show: click Dew, or the empty space left of it.
         Hide: click Dew again, or anywhere else in the menu bar; it also hides automatically when you leave the menu bar.
-        Right-click: settings & icon styles (Door / Pocket / Dewdrop / Dots).
+        Right-click: settings & icon styles (Door / Pocket / Dewdrop / Dots / Chevron).
 
         Icons you never want to see can be turned off in System Settings → Menu Bar.
         """))

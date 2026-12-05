@@ -288,10 +288,10 @@ struct DewTests {
         #expect(Controller.fillerWidths(freeSpaces: [500], narrowestScreen: 1920, count: 1, itemPadding: 0) == [950])
     }
 
-    // MARK: - 4. 全部 4 套矢量菜单栏图标样式与去重工具测试
+    // MARK: - 4. 全部 5 套矢量菜单栏图标样式、真实 NSMenu 列宽对齐与去重工具测试
 
-    @Test("4 套菜单栏图标样式（门 / 吞吐舱 / 露珠 / 圆点）开闭态均为有效模板图像且保留无障碍描述")
-    func allIconStylesRenderTemplateImages() {
+    @Test("5 套菜单栏图标样式（门 / 吞吐舱 / 露珠 / 圆点 / 箭头）统一 16×16 模板画布且保留无障碍描述")
+    func allIconStylesRenderUniformTemplateImages() {
         for style in IconStyle.allCases {
             #expect(!style.title.isEmpty)
             for isOpen in [false, true] {
@@ -299,9 +299,30 @@ struct DewTests {
                 let image = style.image(isOpen: isOpen, label: label)
                 #expect(image.isTemplate == true)
                 #expect(image.accessibilityDescription == label)
-                #expect(image.size.width > 0 && image.size.height > 0)
+                #expect(image.size == NSSize(width: 16, height: 16))
             }
         }
+    }
+
+    @Test("macOS 27 NSMenu 图标可见性与列宽对齐：任意样式处于勾选态时图标绝不隐身、菜单总宽严格恒定")
+    @MainActor
+    func iconStyleSubmenuShowsAllIconsAndAlignsUniformly() {
+        var widths: Set<CGFloat> = []
+        for active in IconStyle.allCases {
+            let submenu = Controller.makeIconStyleSubmenu(active: active, target: nil, action: nil)
+            #expect(submenu.items.count == IconStyle.allCases.count)
+            widths.insert(submenu.size.width)
+            // 逐项单行验证：即使单独处于 .on 勾选态，也必须分配勾选列 + 16pt 图标列（无图标时仅约 81pt，带图标 >= 100pt）
+            let single = NSMenu()
+            let item = single.addItem(withTitle: "AAAA", action: nil, keyEquivalent: "")
+            item.image = active.image(isOpen: false, label: active.title)
+            if #available(macOS 27.0, *) {
+                item.preferredImageVisibility = .visible
+            }
+            item.state = .on
+            #expect(single.size.width >= 100)
+        }
+        #expect(widths.count == 1)
     }
 
     @Test("unique 保持首次出现顺序并去重")

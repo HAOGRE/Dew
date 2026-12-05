@@ -12,7 +12,7 @@ It is a lightweight, free and open-source alternative to menu bar managers like 
 
 - **No permissions at all**: no Accessibility, no Screen Recording, no Input Monitoring
 - **No permanent divider**: the toggle icon itself is the boundary, and its position never moves or jumps
-- **Four crisp vector icon styles**: **Door**, **Pocket (`⫿`)**, **Dewdrop**, and **Dots (`•••`)** — switch anytime from the right-click menu
+- **Five crisp vector icon styles**: **Door**, **Pocket (`⫿`)**, **Dewdrop**, **Dots (`•••`)**, and **Chevron (`‹ ›`)** — switch anytime from the right-click menu
 - **Tiny & self-contained**: ~1 MB universal DMG (including full Retina Liquid Glass app icon); entire app logic in one Swift file ([`Sources/Dew/Dew.swift`](Sources/Dew/Dew.swift)), zero third-party libraries, zero private APIs
 - **macOS 26 and macOS 27**, universal binary for Apple silicon and Intel
 - **Follows your system language** (English: **Dew** / 简体中文: **侧幕**)
@@ -33,7 +33,7 @@ Run Dew from **Applications**. macOS remembers menu bar positions per app path: 
 2. While holding **⌘** in the menu bar, hidden icons automatically expand and a subtle `1pt` boundary mark appears so you can see the exact threshold.
 3. **Click Dew** (or the empty space left of it) to reveal hidden icons. Click it again, or click empty space outside the drawer, to hide them.
 4. With **Hide Automatically** on, hidden icons slide away 1 second after your pointer leaves the menu bar (never while a menu or menu-bar popover is open).
-5. **Right-click Dew** for settings: Hide Automatically, **Icon Style** (*Door / Pocket / Dewdrop / Dots*), **Icon Spacing** (*Compact / Medium / System Default*), Repair Hidden Area (shown automatically whenever needed), and Launch at Login.
+5. **Right-click Dew** for settings: Hide Automatically, **Icon Style** (*Door / Pocket / Dewdrop / Dots / Chevron*), **Icon Spacing** (*Compact / Medium / System Default*), Repair Hidden Area (shown automatically whenever needed), and Launch at Login.
 
 When a newly launched app places an icon in the menu bar for the first time, Dew automatically expands for 20 seconds so you don't miss it.
 

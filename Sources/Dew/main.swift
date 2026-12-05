@@ -630,7 +630,16 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 从门往左找最近的补位项，再从它往左找一个挨一个的补位项。状态栏项的窗口是一个挨一个铺开的，
         // 紧挨着的两项，左边那项的右边缘正好是右边那项的左边缘（图标间距 4、10、16 下都实测过）；
         // 中间夹着别的图标，就会隔开至少一个图标的宽度。不能按固定的几 pt 判断：间距设置不同，项的宽度也不同。
+        // app 菜单太长（或刘海屏右边太窄）时，系统从左往右把放不下的项收进「«」：先是被藏的图标，再是外侧的补位项。
+        // 被收起的项窗口还在菜单栏那一条上，但 occlusionState 没有 .visible，位置也乱了（挪到别处、几项叠在同一处，实测）。
+        // 它们不是被用户拆散的，只是暂时摆不下：不参与找链，最后接在链的外侧。
+        let squeezed = fillers.indices.filter { index in
+            guard let window = fillers[index].button?.window else { return false }
+            return toggle.button?.window?.occlusionState.contains(.visible) == true
+                && !window.occlusionState.contains(.visible)
+        }
         let leftOfDoor = fillers.indices
+            .filter { !squeezed.contains($0) }
             .compactMap { index in fillers[index].button?.window.map { (index: index, frame: $0.frame) } }
             // 被系统收起的项，窗口不在菜单栏上。
             .filter { $0.frame.minX < toggleFrame.minX && abs($0.frame.maxY - toggleFrame.maxY) <= 1 }
@@ -646,7 +655,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         let xs = leftOfDoor.map(\.frame.minX)
         guard toggleFrame.width > 0, chain.allSatisfy({ $0.frame.width > 0 }), Set(xs).count == xs.count else { return false }
         let previousChain = lastChain
-        lastChain = (chain.map(\.index), toggleFrame.minX - (chain.last?.frame.minX ?? toggleFrame.minX),
+        // 只有链一直连到最外侧时，被收起的才是它的延续（它们只会是最外侧的几项）；链在中途断了就是真的拆散了。
+        let chainReachesEnd = chain.count == leftOfDoor.count
+        let indices = chain.map(\.index) + (chainReachesEnd ? squeezed : [])
+        lastChain = (indices, toggleFrame.minX - (chain.last?.frame.minX ?? toggleFrame.minX),
                      max(0, toggleFrame.minX - nearest.frame.maxX))
         guard collapse() else {
             lastChain = previousChain
@@ -664,7 +676,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if diagnose, toggleFrame.minX - nearest.frame.maxX > 2 {
             showHint(L("门左边紧挨着的图标没有藏起来。\n按住 ⌘ 把它往左再拖过一个图标的距离就好。",
                        "The icon right next to the door isn’t hidden.\nHold ⌘ and drag it about one icon further left."))
-        } else if diagnose, chain.count < fillers.count,
+        } else if diagnose, indices.count < fillers.count,
                   chain.count == 1 ? !splitHintShownThisLaunch : !defaults.bool(forKey: "splitHintShown") {
             // 有图标被拖进了补位项中间，或者门被拖过了几个补位项：能用的补位项少了，
             // app 菜单一长、或者接上宽屏，就可能藏不全、冒出「«」；只剩一个时基本一定会（实测）。
@@ -1211,15 +1223,21 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
         guard let door = toggle.button?.window?.frame else { return fillers.count }
         // 从门左边最近的补位项数起（门和它之间夹一个图标不算拆散，那只要把图标往左挪一格），数连着的有几个。
+        // 被系统收进「«」的项（app 菜单太长）不算拆散，见 hide()。
+        let doorVisible = toggle.button?.window?.occlusionState.contains(.visible) == true
+        let windows = fillers.compactMap { $0.button?.window }
+        let squeezed = doorVisible ? windows.filter { !$0.occlusionState.contains(.visible) }.count : 0
         var right: CGFloat?
         var count = 0
-        let frames = fillers.compactMap { $0.button?.window?.frame }.sorted { $0.minX > $1.minX }
-        for frame in frames where frame.maxX <= door.minX + 2 && abs(frame.maxY - door.maxY) <= 1 {
-            guard abs((right ?? frame.maxX) - frame.maxX) <= 2 else { break }
+        let frames = windows.filter { !doorVisible || $0.occlusionState.contains(.visible) }.map(\.frame)
+            .filter { $0.maxX <= door.minX + 2 && abs($0.maxY - door.maxY) <= 1 }
+            .sorted { $0.minX > $1.minX }
+        for frame in frames {
+            guard abs((right ?? frame.maxX) - frame.maxX) <= 2 else { return count }
             count += 1
             right = frame.minX
         }
-        return count
+        return count + squeezed
     }
 
     /// 补位项被拆散后没法挪回去（系统不让程序移动状态栏项），只能让门和补位项整组换新名字重建：

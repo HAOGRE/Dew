@@ -2,9 +2,9 @@
 import PackageDescription
 
 let package = Package(
-    name: "ThawLite",
+    name: "Dew",
     platforms: [.macOS(.v26)],
     targets: [
-        .executableTarget(name: "ThawLite")
+        .executableTarget(name: "Dew")
     ]
 )

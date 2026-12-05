@@ -1,7 +1,7 @@
 import AppKit
 import ServiceManagement
 
-// ThawLite：把门图标左边的菜单栏图标藏起来，点一下门再显示。
+// Dew（侧幕）：把门图标左边的菜单栏图标藏起来，点一下门再显示。
 //
 // 原理：门左边紧挨着几个看不见的状态栏项（补位项）。收起时把它们撑宽，
 // 它们左边的图标就没有位置了，系统会把这些图标收起来；宽度恢复成 0，图标就回来了。
@@ -10,7 +10,7 @@ import ServiceManagement
 //
 // 图标间距：系统给每个状态栏项的窗口两边各加半个间距，长度为 0 的项也一样（间距 16 时就是 16 点宽）。
 // 补位项展开时要是也占这么宽，门左边就会空出一段，被隐藏的图标挨不到门。这个设置每个 app 启动时各读各的
-// （实测），所以 ThawLite 只把自己的间距设成 0：补位项真的变成 0 宽（留 1 点好区分位置），
+// （实测），所以 Dew 只把自己的间距设成 0：补位项真的变成 0 宽（留 1 点好区分位置），
 // 门再把用户的间距加回自己的宽度里，看起来和别的图标间距一样。别的 app 不受影响。
 
 @MainActor
@@ -33,7 +33,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     nonisolated static let doorInset = min(CGFloat(4) * restLength, userItemSpacing() / 2)
     nonisolated static let doorPadding = userItemSpacing() - doorInset
 
-    /// 用户给所有 app 设的图标间距（ThawLite 自己的是 0，见文件开头）。没设过就是系统默认的 16。
+    /// 用户给所有 app 设的图标间距（Dew 自己的是 0，见文件开头）。没设过就是系统默认的 16。
     nonisolated static func userItemSpacing() -> CGFloat {
         for host in [kCFPreferencesCurrentHost, kCFPreferencesAnyHost] {
             if let value = CFPreferencesCopyValue("NSStatusItemSpacing" as CFString, kCFPreferencesAnyApplication,
@@ -129,7 +129,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             defaults.set(2, forKey: "itemSpacingScheme")
         }
         let generation = defaults.integer(forKey: "layoutGeneration")
-        layoutName = generation == 0 ? "ThawLite.v4" : "ThawLite.v4.r\(generation)"
+        layoutName = generation == 0 ? "Dew.v1" : "Dew.v1.r\(generation)"
         toggle.autosaveName = "\(layoutName).Door"
         for (index, filler) in fillers.enumerated() {
             filler.autosaveName = "\(layoutName).Filler\(index)"
@@ -138,7 +138,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         if let button = toggle.button {
             button.target = self
             button.action = #selector(toggleClicked)
-            // 和 Thaw 一样，左键按下就响应，右键松开时弹菜单。
+            // 左键按下就响应，右键松开时弹菜单。
             button.sendAction(on: [.leftMouseDown, .rightMouseUp])
             doorView.imageScaling = .scaleNone
             doorView.translatesAutoresizingMaskIntoConstraints = false
@@ -435,7 +435,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         let generation = defaults.integer(forKey: "edgeGeneration") + 1
         defaults.set(generation, forKey: "edgeGeneration")
         let item = NSStatusBar.system.statusItem(withLength: Self.restLength)
-        item.autosaveName = "ThawLite.Edge\(generation)"
+        item.autosaveName = "Dew.Edge\(generation)"
         if let button = item.button {
             button.isEnabled = false
             button.alphaValue = 0
@@ -561,7 +561,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 兜底：门被刘海或其他图标挤没时，在访达里再打开一次 ThawLite 就会全部展开。
+    /// 兜底：门被刘海或其他图标挤没时，在访达里再打开一次侧幕就会全部展开。
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         show(waitForVisit: true)
         return false
@@ -851,7 +851,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         let lead = lastChain?.indices.first ?? 0
         // 切换（开↔关）时每项都写，哪怕值没变：没变的那几次写入也是这套动画顺序的一部分，
         // 跳过它们，展开时偶尔会变成原地淡入（16 次里 2 次，实测）。
-        // 只有原地重算（换屏、门移动）时才跳过没变的，免得白白重排一次菜单栏、放一遍动画（Thaw 的经验）。
+        // 只有原地重算（换屏、门移动）时才跳过没变的，免得白白重排一次菜单栏、放一遍动画。
         let write = { (item: NSStatusItem, length: CGFloat) in if force || item.length != length { item.length = length } }
         write(fillers[lead], fillerLengths[lead])
         let rest = DispatchWorkItem { [weak self, fillers] in
@@ -957,10 +957,10 @@ final class Controller: NSObject, NSApplicationDelegate {
         isPointerInMenuBar() || NSEvent.pressedMouseButtons != 0 || NSApp.modalWindow != nil || isMenuOrPanelOpen()
     }
 
-    /// 有没有开着的菜单，或者从菜单栏弹出来的面板（不算 ThawLite 自己的）。
+    /// 有没有开着的菜单，或者从菜单栏弹出来的面板（不算 Dew 自己的）。
     private static func isMenuOrPanelOpen() -> Bool {
         // 读窗口的层级、位置、所属进程不需要屏幕录制权限。
-        // 菜单在 popUpMenu 层级（ThawLite 自己的设置菜单也算：开着它时不该在背后收起）；
+        // 菜单在 popUpMenu 层级（Dew 自己的设置菜单也算：开着它时不该在背后收起）；
         // 菜单栏 app 的弹出面板（比如天气、magpie）在 statusWindow 层级，挂在菜单栏下面（实测）。
         // 面板要满足：上边在菜单栏下沿附近（有的带阴影留白，低十几点，magpie 低 12pt，所以留 24pt），
         // 横向在这块屏幕上。贴在菜单栏里面的窗口不算（macOS 26 的状态栏项、刘海工具就在那儿），常驻的悬浮窗也不算。
@@ -1011,9 +1011,9 @@ final class Controller: NSObject, NSApplicationDelegate {
         popover.contentSize = content.view.frame.size
         popover.behavior = .applicationDefined
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        // ThawLite 不在前台，transient 气泡不会因为点别处而关闭；抢前台又会打断用户。
+        // Dew 不在前台，transient 气泡不会因为点别处而关闭；抢前台又会打断用户。
         // 所以监听鼠标：在哪里按下都关掉（全局监听鼠标不需要辅助功能权限）。
-        // Esc 只有 ThawLite 在前台时收得到：监听别的 app 里的按键要「输入监控」权限，ThawLite 不要任何权限。
+        // Esc 只有 Dew 在前台时收得到：监听别的 app 里的按键要「输入监控」权限，Dew 不要任何权限。
         // 所以气泡过一会儿也会自己关掉。
         let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown]
         let global = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] _ in
@@ -1095,7 +1095,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     static let doorTooFarLeftHint = "门被拖到了隐藏区的左边，没法收起。\n按住 ⌘ 把门往右拖回去一点就好。"
 
-    /// 和 Thaw 一样：临时挂上菜单再模拟点击，菜单由系统按菜单栏的标准位置和样式从门下面弹出，
+    /// 临时挂上菜单再模拟点击，菜单由系统按菜单栏的标准位置和样式从门下面弹出，
     /// 返回后摘掉，否则左键也会弹菜单。
     private func showMenu() {
         toggle.menu = makeMenu()
@@ -1131,7 +1131,7 @@ final class Controller: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
         menu.addItem(withTitle: "使用说明", action: #selector(showHelp), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "退出 ThawLite", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: "退出侧幕", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         return menu
     }
 
@@ -1343,7 +1343,7 @@ final class ClickCatcher: NSPanel {
     }
 }
 
-// 要在建任何状态栏项之前写进 ThawLite 自己的偏好设置（比全局设置优先），见文件开头的说明。
+// 要在建任何状态栏项之前写进 Dew 自己的偏好设置（比全局设置优先），见文件开头的说明。
 for key in ["NSStatusItemSpacing", "NSStatusItemSelectionPadding"] where UserDefaults.standard.persistentDomain(
     forName: Bundle.main.bundleIdentifier ?? "")?[key] as? Int != 0 {
     UserDefaults.standard.set(0, forKey: key)

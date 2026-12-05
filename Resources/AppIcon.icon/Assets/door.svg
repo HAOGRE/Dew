@@ -1,0 +1,10 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gdoor" x1="8%" y1="0%" x2="92%" y2="100%">
+      <stop offset="0%" stop-color="#E0F2FE"/>
+      <stop offset="42%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+  <path d="M 366.00 274.00 C 366.00 195.88, 413.48 154.20, 490.94 164.32 L 685.06 189.68 C 762.52 199.80, 810.00 253.88, 810.00 332.00 L 810.00 692.00 C 810.00 770.12, 762.52 824.20, 685.06 834.32 L 490.94 859.68 C 413.48 869.80, 366.00 828.12, 366.00 750.00 Z" fill="url(#gdoor)"/>
+</svg>

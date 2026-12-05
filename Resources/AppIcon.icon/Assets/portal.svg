@@ -1,0 +1,10 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gport" x1="0%" y1="5%" x2="85%" y2="95%">
+      <stop offset="0%" stop-color="#F472B6"/>
+      <stop offset="42%" stop-color="#A855F7"/>
+      <stop offset="100%" stop-color="#4F46E5"/>
+    </linearGradient>
+  </defs>
+  <path d="M 214.00 334.00 C 214.00 248.44, 266.44 196.00, 352.00 196.00 L 566.00 196.00 C 651.56 196.00, 704.00 248.44, 704.00 334.00 L 704.00 690.00 C 704.00 775.56, 651.56 828.00, 566.00 828.00 L 352.00 828.00 C 266.44 828.00, 214.00 775.56, 214.00 690.00 Z" fill="url(#gport)"/>
+</svg>

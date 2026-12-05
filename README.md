@@ -13,7 +13,7 @@ It is a lightweight, free and open-source alternative to menu bar managers like 
 - **No permissions at all**: no Accessibility, no Screen Recording, no Input Monitoring
 - **No permanent divider**: the toggle icon itself is the boundary, and its position never moves or jumps
 - **Five crisp vector icon styles**: **Door**, **Pocket (`⫿`)**, **Dewdrop**, **Dots (`•••`)**, and **Chevron (`‹ ›`)** — switch anytime from the right-click menu
-- **Tiny & self-contained**: ~1 MB universal DMG (including full Retina Liquid Glass app icon); entire app logic in one Swift file ([`Sources/Dew/Dew.swift`](Sources/Dew/Dew.swift)), zero third-party libraries, zero private APIs
+- **Tiny & self-contained**: ~2.5 MB universal DMG (including native macOS 26/27 Icon Composer Liquid Glass `AppIcon.icon` supporting Light, Dark, Clear, and Tinted appearances); entire app logic in one Swift file ([`Sources/Dew/Dew.swift`](Sources/Dew/Dew.swift)), zero third-party libraries, zero private APIs
 - **macOS 26 and macOS 27**, universal binary for Apple silicon and Intel
 - **Follows your system language** (English: **Dew** / 简体中文: **侧幕**)
 

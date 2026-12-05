@@ -330,4 +330,32 @@ struct DewTests {
         #expect(Controller.unique(["a", "b", "a", "c", "b", "d"]) == ["a", "b", "c", "d"])
         #expect(Controller.unique([]) == [])
     }
+
+    @Test("原生 Liquid Glass 图标包（AppIcon.icon）与 Info.plist 图标配置完整性")
+    func nativeLiquidGlassIconBundleIntegrity() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+        let iconDir = repoRoot.appendingPathComponent("Resources/AppIcon.icon")
+        let iconJSONData = try Data(contentsOf: iconDir.appendingPathComponent("icon.json"))
+        let json = try #require(JSONSerialization.jsonObject(with: iconJSONData) as? [String: Any])
+        let groups = try #require(json["groups"] as? [[String: Any]])
+        #expect(groups.count == 3)
+        for group in groups {
+            let layers = try #require(group["layers"] as? [[String: Any]])
+            for layer in layers {
+                let imageName = try #require(layer["image-name"] as? String)
+                let svgURL = iconDir.appendingPathComponent("Assets").appendingPathComponent(imageName)
+                let svg = try String(contentsOf: svgURL, encoding: .utf8)
+                #expect(svg.contains("<svg"))
+                #expect(!svg.contains("<text"))
+            }
+        }
+
+        let plistURL = repoRoot.appendingPathComponent("Resources/Info.plist")
+        let plist = try #require(NSDictionary(contentsOf: plistURL) as? [String: Any])
+        #expect(plist["CFBundleIconFile"] as? String == "AppIcon")
+        #expect(plist["CFBundleIconName"] as? String == "AppIcon")
+    }
 }

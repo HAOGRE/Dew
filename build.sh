@@ -18,7 +18,20 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin" "$app/Contents/MacOS/Dew"
 cp Resources/Info.plist "$app/Contents/Info.plist"
 cp -R Resources/*.lproj "$app/Contents/Resources/"
-if [ -f Resources/AppIcon.icns ]; then
+if [ -d Resources/AppIcon.icon ] && xcrun --find actool >/dev/null 2>&1; then
+    partial_plist="$(mktemp -t dew-icon.XXXXXX.plist)"
+    xcrun actool Resources/AppIcon.icon \
+        --compile "$app/Contents/Resources" \
+        --output-format human-readable-text \
+        --output-partial-info-plist "$partial_plist" \
+        --app-icon AppIcon --include-all-app-icons \
+        --enable-on-demand-resources NO \
+        --development-region en \
+        --target-device mac \
+        --minimum-deployment-target 26.0 \
+        --platform macosx >/dev/null
+    rm -f "$partial_plist"
+elif [ -f Resources/AppIcon.icns ]; then
     cp Resources/AppIcon.icns "$app/Contents/Resources/AppIcon.icns"
 fi
 find "$app" -name '.DS_Store' -delete

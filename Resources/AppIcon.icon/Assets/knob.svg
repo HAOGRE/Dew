@@ -1,0 +1,15 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="gk" x1="25%" y1="0%" x2="75%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="60%" stop-color="#E0F2FE"/>
+      <stop offset="100%" stop-color="#7DD3FC"/>
+    </linearGradient>
+  </defs>
+  <path d="M 472.00 434.00
+               C 478.00 434.00, 490.24 459.50, 510.40 507.20
+               C 517.60 520.64, 520.00 528.80, 520.00 536.00
+               A 48.00 48.00 0 1 1 424.00 536.00
+               C 424.00 528.80, 426.40 520.64, 433.60 507.20
+               C 453.76 459.50, 466.00 434.00, 472.00 434.00 Z" fill="url(#gk)"/>
+</svg>

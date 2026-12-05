@@ -18,7 +18,8 @@
 1. 从 [Releases](https://github.com/HAOGRE/Dew/releases/latest) 下载 `Dew-x.y.z.dmg`，打开后把 Dew 拖进「应用程序」。
 2. 第一次打开时 macOS 会提示「无法验证开发者」（Dew 没有经过苹果公证）。打开「系统设置 → 隐私与安全性」，在下面点「仍要打开」。
    也可以在终端里运行：`xattr -dr com.apple.quarantine /Applications/Dew.app`
-3. 想自己编译：`./build.sh` 生成 `build/Dew.app`；`./release.sh` 生成发布用的 DMG。
+3. 请从「应用程序」里运行 Dew。macOS 按 app 所在的位置记菜单栏图标的位置：之后再把 Dew.app 挪到别的文件夹，门会回到最左边（需要时右键点门选「修复隐藏区…」，再按住 ⌘ 把图标拖回门左边）。
+4. 想自己编译：`./build.sh` 生成 `build/Dew.app`；`./release.sh` 生成发布用的 DMG。
 
 ## 和其他菜单栏工具比
 

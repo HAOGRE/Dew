@@ -24,6 +24,8 @@ It is a lightweight, free and open-source alternative to menu bar managers like 
    Or run this once in Terminal: `xattr -dr com.apple.quarantine /Applications/Dew.app`
 3. Optional: right-click the door → **Launch at Login**.
 
+Run Dew from **Applications**. macOS remembers menu bar positions per app location: if you later move Dew.app to another folder, the door starts over at the far left (right-click it → **Repair Hidden Area…** if needed, then ⌘-drag your icons back).
+
 ## How to use
 
 1. A door icon appears in the menu bar. **Hold ⌘ and drag** any icon to the left of the door to hide it.

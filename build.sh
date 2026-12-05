@@ -1,10 +1,15 @@
 #!/bin/sh
-# 编译并打包成 build/Dew.app（本地临时签名）。
+# 编译并打包成 build/Dew.app（本地临时签名）。UNIVERSAL=1 时同时编 Apple 芯片和 Intel（发布用）。
 set -eu
 cd "$(dirname "$0")"
 
-swift build -c release
-bin="$(swift build -c release --show-bin-path)/Dew"
+if [ "${UNIVERSAL:-0}" = 1 ]; then
+    set -- --arch arm64 --arch x86_64
+else
+    set --
+fi
+swift build -c release "$@"
+bin="$(swift build -c release "$@" --show-bin-path)/Dew"
 
 app=build/Dew.app
 rm -rf "$app"

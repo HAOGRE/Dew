@@ -94,6 +94,11 @@ final class Controller: NSObject, NSApplicationDelegate {
     private var edge: NSStatusItem?
     /// 收起时盖在空白上的透明窗口。按在状态栏项上，系统一定会画胶囊高亮；
     /// 按在这个窗口上，状态栏项根本收不到这次按下，也就不会亮。
+    /// 收起后 0.7 秒内盖在被藏图标滑过的那一段上，见 coverSlidingIcons。
+    private lazy var ghostCatcher = ClickCatcher { [weak self] isRight in
+        if isRight { self?.showMenu() } else { self?.hiddenAreaClicked() }
+    }
+    private var ghostTask: Task<Void, Never>?
     private lazy var catcher = ClickCatcher { [weak self] isRight in
         if isRight { self?.hintDismissedByPress = nil; self?.showMenu() } else { self?.hiddenAreaClicked() }
     }
@@ -603,6 +608,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         leadCheckTask?.cancel()
         leadCheckTask = nil
         catcher.park()
+        ghostTask?.cancel()
+        ghostCatcher.park()
         isHidden = false
         apply(fillerLengths: fillers.map { _ in Self.restLength }, symbol: "door.left.hand.open", label: L("隐藏菜单栏图标", "Hide menu bar icons"))
         alignCatcher()
@@ -736,12 +743,34 @@ final class Controller: NSObject, NSApplicationDelegate {
                 freed -= added
             }
         }
+        if !isHidden { coverSlidingIcons(lengths: lengths, lead: lastChain.indices.first) }
         isHidden = true
         apply(fillerLengths: lengths, symbol: "door.left.hand.closed", label: L("显示隐藏的菜单栏图标", "Show hidden menu bar icons"))
         alignCatcher() // 空隙那块马上让开（补位项要撑开了）；抽屉那块等动画放完，placeCatcher 再对准
         pointerMoved()
         placeCatcher()
         return true
+    }
+
+    /// 收起时被藏的图标先往左滑一段、停在那儿淡出，约 0.25～0.65 秒才真正消失；这期间它们的窗口还在，
+    /// 按下去会打开那个图标的面板，面板悬在半路、指着一片空白（用户截图）。抽屉那块透明窗口这时还不能接点击（见 alignAreaCatcher），
+    /// 而且它只盖补位项，盖不到图标停下的地方。所以另用一块，盖住图标滑过和停下的那一段：从被藏图标的左边界往左挪紧挨门那项的宽度，到门为止。
+    /// 那一段刚才还摆着图标，不会有 app 菜单。0.7 秒后让开。按在上面就和按空白处一样：重新展开。
+    private func coverSlidingIcons(lengths: [CGFloat], lead: Int?) {
+        ghostTask?.cancel()
+        guard barRevealed, let lead, let door = toggle.button?.window?.frame,
+              let edgeWindow = edge?.button?.window, edgeWindow.occlusionState.contains(.visible),
+              abs(edgeWindow.frame.maxY - door.maxY) <= 1, edgeWindow.frame.maxX < door.minX
+        else { return }
+        let screenLeft = toggle.button?.window?.screen?.frame.minX ?? 0
+        let left = max(screenLeft, edgeWindow.frame.maxX - lengths[lead])
+        guard door.minX - left > 1 else { return }
+        ghostCatcher.cover(NSRect(x: left, y: door.minY, width: door.minX - left, height: door.height), above: toggle.button?.window)
+        ghostTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            self?.ghostCatcher.park()
+        }
     }
 
     /// 刚展开、补位项还在往回缩：窗口位置和宽度都不可信。动画约 0.5 秒，和别处一样按 0.6 秒算；

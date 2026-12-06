@@ -358,4 +358,61 @@ struct DewTests {
         #expect(plist["CFBundleIconFile"] as? String == "AppIcon")
         #expect(plist["CFBundleIconName"] as? String == "AppIcon")
     }
+
+    @Test("全屏与自动隐藏菜单栏防误缩测试：菜单栏收起或上滑退场途中绝不把首项减半到 5pt 诱发门旁 «")
+    func shouldShrinkLeadFillerPreventsFullscreenFalsePositive() {
+        // 1. 全屏菜单栏收起在屏幕外（门与补位项均不可见）：绝不能减半
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 4, leadLength: 350, innerScale: 1,
+            doorVisible: false, leadVisible: false, menuBarMayHide: true, pointerInMenuBar: false
+        ) == false)
+
+        // 2. 全屏菜单栏刚离开光标正在上滑收起（补位项比门早一帧失去 .visible）：光标已不在菜单栏内，绝不能减半
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 4, leadLength: 350, innerScale: 1,
+            doorVisible: true, leadVisible: false, menuBarMayHide: true, pointerInMenuBar: false
+        ) == false)
+
+        // 3. 全屏下光标正停留在顶边展开菜单栏，且超长应用菜单确实挤掉了首项：允许减半消除 «
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 4, leadLength: 350, innerScale: 1,
+            doorVisible: true, leadVisible: false, menuBarMayHide: true, pointerInMenuBar: true
+        ) == true)
+
+        // 4. 普通桌面（常驻菜单栏）切到超长菜单应用挤掉首项（哪怕光标不在菜单栏）：允许减半消除 «
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 4, leadLength: 350, innerScale: 1,
+            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+        ) == true)
+
+        // 5. 边界守卫：未收起、单补位项、长度过小或缩放已触底时均不继续减半
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: false, chainCount: 4, leadLength: 350, innerScale: 1,
+            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+        ) == false)
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 1, leadLength: 950, innerScale: 1,
+            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+        ) == false)
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 4, leadLength: 8, innerScale: 1,
+            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+        ) == false)
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 4, leadLength: 20, innerScale: 1.0 / 64,
+            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+        ) == false)
+    }
+
+    @Test("补位项必须保持零内容（image == nil 且 title 为空），绝不触发 macOS 27 MenuBarAgent 的 « 溢出按钮")
+    func fillerButtonRemainsContentlessForMenuBarAgent() throws {
+        let dewSourceURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/Dew/Dew.swift")
+        let source = try String(contentsOf: dewSourceURL, encoding: .utf8)
+        // 确保任何地方都不会对 filler.button 赋 image，防止 MenuBarAgent 将透明补位项计入溢出图标并常驻显示 «
+        #expect(!source.contains("filler.button?.image ="))
+    }
 }

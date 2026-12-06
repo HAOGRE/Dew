@@ -238,6 +238,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 紧挨门的补位项按算出来的宽度乘上这个比例。它被系统收起（门旁边冒出「«」）时减半，见 checkLeadFiller。
     private var innerScale: CGFloat = 1
     private var lastActiveAppID: String?
+    private var wasMenuBarAutoHidden = false
     private var leadCheckTask: Task<Void, Never>?
     private var splitHintShownThisLaunch = false
     private var shownIconState: (style: IconStyle, isOpen: Bool)?
@@ -277,6 +278,9 @@ final class Controller: NSObject, NSApplicationDelegate {
     /// 展开时盖在门左边那几个补位项上：每项 1 点宽，4 项共 4 点，
     /// 按在上面系统照样画胶囊（实测）。这段空隙算门的一部分，按下就和点门一样。
     private lazy var gapCatcher = ClickCatcher { [weak self] isRight in self?.doorPressed(isRight: isRight) }
+    /// 按住 ⌘ 整理图标时浮现在最外侧补位项左边缘的 1pt 分界微标线（独立穿透浮层，绝不给补位 NSStatusItem 设 image，
+    /// 否则 macOS 27 的 MenuBarAgent 会把补位项当成可显示图标并在门旁长期挤出系统的「«」折叠按钮）。
+    private lazy var arrangeGuide = ArrangeGuide()
 
     /// 用完自动收起。旧版本存的是秒数（autoHideDelay），0 表示关闭，沿用这个选择。
     private var autoHide: Bool {
@@ -392,6 +396,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         // 门左边的空余空间就变了：变大会漏出被隐藏的图标，变小会挤出「«」。所以门一动就原地重算。
         if let window = toggle.button?.window {
             NotificationCenter.default.addObserver(self, selector: #selector(doorMoved), name: NSWindow.didMoveNotification, object: window)
+            NotificationCenter.default.addObserver(self, selector: #selector(doorOcclusionChanged), name: NSWindow.didChangeOcclusionStateNotification, object: window)
+            wasMenuBarAutoHidden = window.screen.map(Self.menuBarMayBeHidden(on:)) ?? false
         }
         fillers.forEach(observe(filler:))
         for monitor in [
@@ -505,56 +511,48 @@ final class Controller: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// 平时所有补位项 100% 透明；仅当展开态下用户在菜单栏按住 ⌘ 整理图标时，
-    /// 让最外侧那颗补位项浮现一道极淡的 1pt 原生分界微标线，看清真正的隐藏门槛在哪儿。
+    /// 仅当展开态下用户在菜单栏按住 ⌘ 整理图标时，在最外侧补位项处显示一道 1pt 穿透分界微标线；
+    /// 绝不修改补位项自身的 button.image（macOS 27 MenuBarAgent 会把带 image 的透明状态栏项计入溢出并冒出「«」）。
     private func updateArrangeGuide() {
         let showGuide = !isHidden && !fillersShrinking && barRevealed && NSEvent.modifierFlags.contains(.command)
-        guard showGuide, let door = toggle.button?.window?.frame else {
-            for filler in fillers where filler.button?.alphaValue != 0 { filler.button?.alphaValue = 0 }
+        guard showGuide, let doorWindow = toggle.button?.window else {
+            arrangeGuide.hide()
             return
         }
-        let candidates = fillers.indices.compactMap { idx -> (Int, NSRect)? in
-            guard let win = fillers[idx].button?.window, win.occlusionState.contains(.visible),
+        let door = doorWindow.frame
+        let candidates = fillers.compactMap { filler -> NSRect? in
+            guard let win = filler.button?.window, win.occlusionState.contains(.visible),
                   win.frame.maxX <= door.minX + 2, abs(win.frame.maxY - door.maxY) <= 1, win.frame.width <= 8
             else { return nil }
-            return (idx, win.frame)
-        }.sorted { $0.1.minX > $1.1.minX }
+            return win.frame
+        }.sorted { $0.minX > $1.minX }
 
-        var outermost: Int?
-        var prevMinX: CGFloat?
-        for (idx, frame) in candidates {
-            if let prev = prevMinX, abs(prev - frame.maxX) > 2 { break }
-            outermost = idx
-            prevMinX = frame.minX
+        var outerFrame: NSRect?
+        for frame in candidates {
+            if let prev = outerFrame, abs(prev.minX - frame.maxX) > 2 { break }
+            outerFrame = frame
         }
-        for (idx, filler) in fillers.enumerated() {
-            let target: CGFloat = (idx == outermost) ? 0.42 : 0
-            if filler.button?.alphaValue != target { filler.button?.alphaValue = target }
+        guard let target = outerFrame else {
+            arrangeGuide.hide()
+            return
         }
+        let tickHeight: CGFloat = 12
+        let rect = NSRect(x: target.minX, y: target.midY - tickHeight / 2, width: 1, height: tickHeight)
+        arrangeGuide.show(at: rect, above: doorWindow)
     }
-
-    private static let guideTickImage: NSImage = {
-        let img = NSImage(size: NSSize(width: 1, height: 12), flipped: false) { rect in
-            NSColor.black.setFill()
-            NSBezierPath(roundedRect: rect, xRadius: 0.5, yRadius: 0.5).fill()
-            return true
-        }
-        img.isTemplate = true
-        return img
-    }()
 
     private static let fillerNotifications: [Notification.Name] = [
         NSWindow.didMoveNotification, NSWindow.didResizeNotification, NSWindow.didChangeOcclusionStateNotification,
     ]
 
-    private func configure(filler: NSStatusItem) {
+    func configure(filler: NSStatusItem) {
         guard let button = filler.button else { return }
         button.target = self
         button.action = #selector(hiddenAreaClicked)
         // 和门一样按下就响应：图标马上开始滑进来。
+        // 注意：绝不能给补位项设置 button.image 或 title——macOS 27 MenuBarAgent 会将任何带 image 的状态栏项视为可展示图标，
+        // 一旦外侧补位项撑宽就会触发系统溢出指示器「«」常驻在门左边（实测加 1×12 透明图即把门左推 34pt 并冒出「«」）。
         button.sendAction(on: .leftMouseDown)
-        button.image = Self.guideTickImage
-        button.imagePosition = .imageOnly
         (button.cell as? NSButtonCell)?.highlightsBy = []
         button.alphaValue = 0
         button.setAccessibilityElement(false)
@@ -573,13 +571,36 @@ final class Controller: NSObject, NSApplicationDelegate {
         if NSEvent.modifierFlags.contains(.command) { updateArrangeGuide() }
     }
 
+    /// 判定是否应当把紧挨门的补位项减半以消除门旁的「«」：
+    /// 必须确认门自身处于可见态（doorVisible），且若当前屏幕菜单栏可能自动隐藏（如全屏应用或系统自动隐藏菜单栏），光标必须仍在菜单栏内，
+    /// 否则菜单栏整体上滑收起会导致补位项失去 .visible，被误判为「被长菜单挤进 «」而一路减半到 1/64（5pt），反而真的在门旁挤出「«」。
+    nonisolated static func shouldShrinkLeadFiller(
+        isHidden: Bool,
+        chainCount: Int,
+        leadLength: CGFloat,
+        innerScale: CGFloat,
+        doorVisible: Bool,
+        leadVisible: Bool,
+        menuBarMayHide: Bool,
+        pointerInMenuBar: Bool
+    ) -> Bool {
+        guard isHidden, chainCount > 1, leadLength > 8, innerScale > 1.0 / 64 else { return false }
+        guard doorVisible, !leadVisible else { return false }
+        if menuBarMayHide && !pointerInMenuBar { return false }
+        return true
+    }
+
     /// 紧挨门的补位项被系统收起了，门旁边就是系统的「«」。这通常是因为前台 app 的菜单太长，或者刘海旁边太挤，
     /// 事先量不到。所以收起后看一眼：它没摆出来，就把它缩小一半再算，直到摆得下（外侧的项照样把图标挤走）。
-    /// 只在补位项不止一个时这样做：只剩一个时缩小了，左边的图标就可能露出来。
+    /// 只在补位项不止一个且菜单栏本身真实可见时这样做：全屏收起菜单栏时门和补位项一起不可见，绝不能当成溢出。
     private func checkLeadFiller() {
         guard isHidden, let lastChain, lastChain.indices.count > 1, let lead = lastChain.indices.first,
-              fillers[lead].length > 8, leadCheckTask == nil
+              fillers[lead].length > 8, leadCheckTask == nil,
+              let doorWindow = toggle.button?.window, doorWindow.occlusionState.contains(.visible)
         else { return }
+        if let screen = doorWindow.screen, Self.menuBarMayBeHidden(on: screen), !Self.isPointerInMenuBar() {
+            return
+        }
         // 已经在等就不重新计时：门右边的读数每秒都在变，每次都重来，这个检查就永远轮不到。
         leadCheckTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(700)) // 等这一轮重排和动画结束
@@ -590,12 +611,31 @@ final class Controller: NSObject, NSApplicationDelegate {
                 guard !Task.isCancelled, isHidden else { leadCheckTask = nil; return }
             }
             leadCheckTask = nil
-            guard isHidden, self.lastChain?.indices.first == lead,
-                  let window = fillers[lead].button?.window, !window.occlusionState.contains(.visible),
-                  innerScale > 1.0 / 64
+            guard let currentChain = self.lastChain, currentChain.indices.first == lead,
+                  let doorWin = toggle.button?.window,
+                  let leadWin = fillers[lead].button?.window
             else { return }
+            let mayHide = doorWin.screen.map(Self.menuBarMayBeHidden(on:)) ?? true
+            guard Self.shouldShrinkLeadFiller(
+                isHidden: isHidden,
+                chainCount: currentChain.indices.count,
+                leadLength: fillers[lead].length,
+                innerScale: innerScale,
+                doorVisible: doorWin.occlusionState.contains(.visible),
+                leadVisible: leadWin.occlusionState.contains(.visible),
+                menuBarMayHide: mayHide,
+                pointerInMenuBar: Self.isPointerInMenuBar()
+            ) else { return }
             innerScale /= 2
             _ = recollapse()
+        }
+    }
+
+    @objc private func doorOcclusionChanged() {
+        alignCatcher()
+        updateArrangeGuide()
+        if toggle.button?.window?.occlusionState.contains(.visible) == true {
+            checkLeadFiller()
         }
     }
 
@@ -606,7 +646,8 @@ final class Controller: NSObject, NSApplicationDelegate {
         alignCatcher()
         updateArrangeGuide()
         pointerMoved() // 光标没动也重新判断一次
-        // 同一 app 进入全屏动画途中，通知可能早于全屏窗口铺到顶边；动画落定后再复核一次，防止透明拦截窗残留。
+        // 同一 app 进入/退出全屏动画途中，通知可能早于窗口状态落定；动画落定后再复核一次，
+        // 若是从全屏回到常驻菜单栏桌面（同一 app 未触发 appActivated 切换），顺带恢复可能缩过的 innerScale。
         spaceRecheckTask?.cancel()
         spaceRecheckTask = Task { [weak self] in
             for delay in [400, 900] {
@@ -614,6 +655,12 @@ final class Controller: NSObject, NSApplicationDelegate {
                 guard let self, !Task.isCancelled else { return }
                 self.pointerInBand = false
                 self.pointerMoved()
+                let mayHide = self.toggle.button?.window?.screen.map(Self.menuBarMayBeHidden(on:)) ?? false
+                if self.wasMenuBarAutoHidden, !mayHide, self.innerScale < 1 {
+                    self.innerScale = 1
+                    if self.isHidden { _ = self.recollapse() }
+                }
+                self.wasMenuBarAutoHidden = mayHide
             }
         }
     }
@@ -866,17 +913,29 @@ final class Controller: NSObject, NSApplicationDelegate {
         autoHideTask?.cancel()
         autoHideTask = Task { [weak self] in
             var previous: [NSRect] = []
+            var visibleTicks = 0
             for attempt in 0... {
-                try? await Task.sleep(for: .milliseconds(attempt < 50 ? 100 : 2000))
+                let fastPoll = attempt < 50 || (visibleTicks > 0 && visibleTicks < 50)
+                try? await Task.sleep(for: .milliseconds(fastPoll ? 100 : 1000))
                 guard let self, !Task.isCancelled else { return }
                 if isHidden { return }
+                // 全屏空间或自动隐藏菜单栏尚未露面时，门本身不可见，此时既不能收起，也不消耗「前 30 次等待全部补位项就位」的额度；
+                // 否则在全屏应用里后台启动 Dew 超过 3 秒后，第一次露出菜单栏可能只认出 1 个补位项就锁进 lastChain，在门旁冒出「«」。
+                guard let doorWin = toggle.button?.window, doorWin.occlusionState.contains(.visible) else {
+                    previous = []
+                    continue
+                }
+                visibleTicks += 1
                 // 连着两次读到的位置一样，才算排好了。
                 let layout = ([toggle] + fillers).map { $0.button?.window?.frame ?? .zero }
                 defer { previous = layout }
                 guard layout == previous else { continue }
-                // 还没建好窗口的项报 .zero，两次都是 .zero 也算「一样」。前 3 秒等全部项都有了位置，
+                // 还没建好窗口的项报 .zero，两次都是 .zero 也算「一样」。在菜单栏真实可见的前 30 次采样内等全部项都有位置且可见，
                 // 否则只认出一项就收，会把它当成整串记下来（之后一直只用一项，app 菜单一长就冒「«」）。
-                if attempt < 30, layout.contains(where: { $0.width <= 0 }) { continue }
+                if visibleTicks <= 30 {
+                    if layout.contains(where: { $0.width <= 0 }) { continue }
+                    if fillers.contains(where: { $0.button?.window?.occlusionState.contains(.visible) != true }) { continue }
+                }
                 // 用户正在用菜单栏（光标在上面、按着键、开着菜单或面板）就先不收，免得从手底下抽走。
                 if !Self.isMenuBarInUse(), hide() { return }
             }
@@ -997,6 +1056,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         ghostTask?.cancel()
         ghostSpan = nil
         ghostCatcher.park()
+        innerScale = 1
         isHidden = false
         if edgeNeedsRefresh { makeEdge() }
         apply(fillerLengths: fillers.map { _ in Self.restLength }, isOpen: true,
@@ -1151,6 +1211,7 @@ final class Controller: NSObject, NSApplicationDelegate {
         alignCatcher() // 空隙那块马上让开（补位项要撑开了）；淡出保护挡板按光标状态立即就位；抽屉那块等动画放完再对准
         pointerMoved()
         placeCatcher()
+        checkLeadFiller()
         return true
     }
 
@@ -1886,6 +1947,46 @@ final class ClickCatcher: NSPanel {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) { onPress(event.modifierFlags.contains(.control)) }
         override func rightMouseDown(with event: NSEvent) { onPress(true) }
+    }
+}
+
+/// 按住 ⌘ 整理图标时指示隐藏区外边界的 1pt 鼠标穿透微标线浮层。
+/// 始终保持 ignoresMouseEvents = true，通过 alphaValue 显隐而不反复撤出窗口，既不干扰原生 ⌘ 拖拽也不打乱菜单栏动画。
+final class ArrangeGuide: NSPanel {
+    init() {
+        super.init(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = false
+        ignoresMouseEvents = true
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        alphaValue = 0
+        collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle, .fullScreenAuxiliary]
+        setAccessibilityElement(false)
+        contentView = TickView()
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    func show(at rect: NSRect, above window: NSWindow?) {
+        let wanted = NSWindow.Level(rawValue: (window?.level.rawValue ?? NSWindow.Level.statusBar.rawValue) + 1)
+        if level != wanted { level = wanted }
+        if frame != rect { setFrame(rect, display: true) }
+        if !isVisible { orderFrontRegardless() }
+        if alphaValue != 1 { alphaValue = 1 }
+    }
+
+    func hide() {
+        if alphaValue != 0 { alphaValue = 0 }
+    }
+
+    private final class TickView: NSView {
+        override func draw(_ dirtyRect: NSRect) {
+            NSColor.labelColor.withAlphaComponent(0.45).setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: 0.5, yRadius: 0.5).fill()
+        }
     }
 }
 

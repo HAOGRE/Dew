@@ -571,67 +571,120 @@ final class Controller: NSObject, NSApplicationDelegate {
         if NSEvent.modifierFlags.contains(.command) { updateArrangeGuide() }
     }
 
+    nonisolated static let minShrinkableLeadLength: CGFloat = 64
+    nonisolated static let minInnerScale: CGFloat = 1.0 / 16
+
     /// 判定是否应当把紧挨门的补位项减半以消除门旁的「«」：
-    /// 必须确认门自身处于可见态（doorVisible），且若当前屏幕菜单栏可能自动隐藏（如全屏应用或系统自动隐藏菜单栏），光标必须仍在菜单栏内，
-    /// 否则菜单栏整体上滑收起会导致补位项失去 .visible，被误判为「被长菜单挤进 «」而一路减半到 1/64（5pt），反而真的在门旁挤出「«」。
+    /// 必须确认门自身处于当前屏幕可见菜单栏内（doorVisible && doorOnScreen），且 leadLength / innerScale 不低于最小下限
+    /// （绝不缩到 5pt 这类既挡不住 « 又把 « 拉到门边的尺寸）；
+    /// 若当前屏幕菜单栏可能自动隐藏（全屏或系统自动隐藏），还须光标已在菜单栏驻留放稳（>=700ms），防止菜单栏滑入/上滑过渡帧误触。
     nonisolated static func shouldShrinkLeadFiller(
         isHidden: Bool,
         chainCount: Int,
         leadLength: CGFloat,
         innerScale: CGFloat,
         doorVisible: Bool,
+        doorOnScreen: Bool,
         leadVisible: Bool,
         menuBarMayHide: Bool,
-        pointerInMenuBar: Bool
+        pointerRevealedMenuBar: Bool
     ) -> Bool {
-        guard isHidden, chainCount > 1, leadLength > 8, innerScale > 1.0 / 64 else { return false }
-        guard doorVisible, !leadVisible else { return false }
-        if menuBarMayHide && !pointerInMenuBar { return false }
+        guard isHidden, chainCount > 1, leadLength >= minShrinkableLeadLength, innerScale > minInnerScale else { return false }
+        guard doorVisible, doorOnScreen, !leadVisible else { return false }
+        if menuBarMayHide && !pointerRevealedMenuBar { return false }
+        return true
+    }
+
+    private func hasPointerRevealedMenuBar(on screen: NSScreen) -> Bool {
+        guard Self.isPointerInMenuBar(),
+              let entered = bandEnteredAt, entered.screen == screen,
+              ContinuousClock.now - entered.at >= .milliseconds(700)
+        else { return false }
         return true
     }
 
     /// 紧挨门的补位项被系统收起了，门旁边就是系统的「«」。这通常是因为前台 app 的菜单太长，或者刘海旁边太挤，
-    /// 事先量不到。所以收起后看一眼：它没摆出来，就把它缩小一半再算，直到摆得下（外侧的项照样把图标挤走）。
+    /// 事先量不到。所以收起二段动画全部落定后再看一眼：两次采样均确认它没摆出来，就把它缩小一半再算，直到摆得下（外侧的项照样把图标挤走）。
     /// 只在补位项不止一个且菜单栏本身真实可见时这样做：全屏收起菜单栏时门和补位项一起不可见，绝不能当成溢出。
     private func checkLeadFiller() {
         guard isHidden, let lastChain, lastChain.indices.count > 1, let lead = lastChain.indices.first,
-              fillers[lead].length > 8, leadCheckTask == nil,
-              let doorWindow = toggle.button?.window, doorWindow.occlusionState.contains(.visible)
+              fillers[lead].length >= Self.minShrinkableLeadLength, innerScale > Self.minInnerScale,
+              leadCheckTask == nil,
+              let doorWindow = toggle.button?.window, doorWindow.occlusionState.contains(.visible),
+              let screen = doorWindow.screen, Self.isDoorOnScreen(doorWindow)
         else { return }
-        if let screen = doorWindow.screen, Self.menuBarMayBeHidden(on: screen), !Self.isPointerInMenuBar() {
-            return
+        if Self.menuBarMayBeHidden(on: screen) {
+            guard Self.isPointerInMenuBar() else { return }
+            if bandEnteredAt?.screen != screen { bandEnteredAt = (screen, .now) }
         }
         // 已经在等就不重新计时：门右边的读数每秒都在变，每次都重来，这个检查就永远轮不到。
         leadCheckTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(700)) // 等这一轮重排和动画结束
+            try? await Task.sleep(for: .milliseconds(700)) // 等这一轮重排和二段动画结束
             guard let self, !Task.isCancelled else { return }
-            // 这期间原地重算过（比如门挪了），等那一轮动画也放完再看，别直接放弃：之后可能再没有通知来触发检查。
-            while let lastApply, ContinuousClock.now - lastApply < .milliseconds(600) {
+            // 二段延迟写入未完成或刚落笔还在动画中时，继续等到整套动画放完再采样。
+            while pendingLengths != nil || (lastApply.map { ContinuousClock.now - $0 < .milliseconds(650) } ?? false) {
                 try? await Task.sleep(for: .milliseconds(200))
                 guard !Task.isCancelled, isHidden else { leadCheckTask = nil; return }
             }
+            @MainActor func canShrinkNow() -> Bool {
+                guard let currentChain = self.lastChain, currentChain.indices.first == lead,
+                      let doorWin = self.toggle.button?.window,
+                      let leadWin = self.fillers[lead].button?.window
+                else { return false }
+                let screen = doorWin.screen
+                let mayHide = screen.map(Self.menuBarMayBeHidden(on:)) ?? true
+                let revealed = screen.map(self.hasPointerRevealedMenuBar(on:)) ?? false
+                return Self.shouldShrinkLeadFiller(
+                    isHidden: self.isHidden,
+                    chainCount: currentChain.indices.count,
+                    leadLength: self.fillers[lead].length,
+                    innerScale: self.innerScale,
+                    doorVisible: doorWin.occlusionState.contains(.visible),
+                    doorOnScreen: Self.isDoorOnScreen(doorWin),
+                    leadVisible: leadWin.occlusionState.contains(.visible),
+                    menuBarMayHide: mayHide,
+                    pointerRevealedMenuBar: revealed
+                )
+            }
+            guard canShrinkNow() else { leadCheckTask = nil; return }
+            // 两次采样确认：排除全屏菜单栏刚启动上滑那 1~2 帧里补位项比门早失去 .visible 的瞬态误判。
+            try? await Task.sleep(for: .milliseconds(150))
             leadCheckTask = nil
-            guard let currentChain = self.lastChain, currentChain.indices.first == lead,
-                  let doorWin = toggle.button?.window,
-                  let leadWin = fillers[lead].button?.window
-            else { return }
-            let mayHide = doorWin.screen.map(Self.menuBarMayBeHidden(on:)) ?? true
-            guard Self.shouldShrinkLeadFiller(
-                isHidden: isHidden,
-                chainCount: currentChain.indices.count,
-                leadLength: fillers[lead].length,
-                innerScale: innerScale,
-                doorVisible: doorWin.occlusionState.contains(.visible),
-                leadVisible: leadWin.occlusionState.contains(.visible),
-                menuBarMayHide: mayHide,
-                pointerInMenuBar: Self.isPointerInMenuBar()
-            ) else { return }
+            guard !Task.isCancelled, canShrinkNow() else { return }
             innerScale /= 2
             _ = recollapse()
         }
     }
 
+    nonisolated static func resolveAutoHiddenTransition(
+        wasAutoHidden: Bool,
+        screenMayHide: Bool?,
+        innerScale: CGFloat
+    ) -> (isAutoHidden: Bool, shouldResetScale: Bool) {
+        // screenMayHide == nil 表示门的窗口当前不在任何屏幕上（全屏菜单栏收起在屏幕外），此时处于自动隐藏态，绝不能覆盖为 false。
+        guard let mayHide = screenMayHide else {
+            return (true, false)
+        }
+        let reset = wasAutoHidden && !mayHide && innerScale < 1
+        return (mayHide, reset)
+    }
+
+    private func refreshAutoHiddenState() {
+        let screenMayHide = toggle.button?.window?.screen.map(Self.menuBarMayBeHidden(on:))
+        let transition = Self.resolveAutoHiddenTransition(
+            wasAutoHidden: wasMenuBarAutoHidden,
+            screenMayHide: screenMayHide,
+            innerScale: innerScale
+        )
+        wasMenuBarAutoHidden = transition.isAutoHidden
+        if transition.shouldResetScale {
+            innerScale = 1
+            if isHidden { _ = recollapse() }
+        }
+    }
+
     @objc private func doorOcclusionChanged() {
+        refreshAutoHiddenState()
         alignCatcher()
         updateArrangeGuide()
         if toggle.button?.window?.occlusionState.contains(.visible) == true {
@@ -655,12 +708,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 guard let self, !Task.isCancelled else { return }
                 self.pointerInBand = false
                 self.pointerMoved()
-                let mayHide = self.toggle.button?.window?.screen.map(Self.menuBarMayBeHidden(on:)) ?? false
-                if self.wasMenuBarAutoHidden, !mayHide, self.innerScale < 1 {
-                    self.innerScale = 1
-                    if self.isHidden { _ = self.recollapse() }
-                }
-                self.wasMenuBarAutoHidden = mayHide
+                self.refreshAutoHiddenState()
             }
         }
     }
@@ -730,6 +778,7 @@ final class Controller: NSObject, NSApplicationDelegate {
             barRevealed = !Self.menuBarMayBeHidden(on: screen)
         }
         if barRevealed != wasRevealed {
+            if barRevealed { refreshAutoHiddenState() }
             alignCatcher()
             updateArrangeGuide()
         }
@@ -921,7 +970,10 @@ final class Controller: NSObject, NSApplicationDelegate {
                 if isHidden { return }
                 // 全屏空间或自动隐藏菜单栏尚未露面时，门本身不可见，此时既不能收起，也不消耗「前 30 次等待全部补位项就位」的额度；
                 // 否则在全屏应用里后台启动 Dew 超过 3 秒后，第一次露出菜单栏可能只认出 1 个补位项就锁进 lastChain，在门旁冒出「«」。
-                guard let doorWin = toggle.button?.window, doorWin.occlusionState.contains(.visible) else {
+                guard let doorWin = toggle.button?.window,
+                      doorWin.occlusionState.contains(.visible),
+                      Self.isDoorOnScreen(doorWin)
+                else {
                     previous = []
                     continue
                 }
@@ -1067,11 +1119,24 @@ final class Controller: NSObject, NSApplicationDelegate {
         scheduleAutoHide(minimumDelay: minimumDelay, waitForVisit: waitForVisit)
     }
 
+    nonisolated static func resolvedChainForHide(
+        analysis: LayoutAnalysis,
+        previousChain: (indices: [Int], span: CGFloat, gap: CGFloat)?,
+        needsArrangeCheck: Bool
+    ) -> (indices: [Int], span: CGFloat, gap: CGFloat) {
+        if !needsArrangeCheck, let prev = previousChain,
+           analysis.gap <= 2, prev.gap <= 2,
+           analysis.indices.count < prev.indices.count {
+            return (prev.indices, max(analysis.span, prev.span), analysis.gap)
+        }
+        return (analysis.indices, analysis.span, analysis.gap)
+    }
+
     /// 返回 false 表示门左边没有可用补位项，没有隐藏。
     @discardableResult
     private func hide(userInitiated: Bool = false) -> Bool {
         // 没隐藏成功时不能取消自动收起，否则就再也不会自动收起了。
-        guard let toggleWindow = toggle.button?.window else { return false }
+        guard let toggleWindow = toggle.button?.window, Self.isDoorOnScreen(toggleWindow) else { return false }
         let toggleFrame = toggleWindow.frame
 
         // 刚展开不到半秒就又收起（且这期间没有重新 ⌘ 拖动过图标）：补位项还在往回缩，沿用上次认出的那串。
@@ -1108,7 +1173,12 @@ final class Controller: NSObject, NSApplicationDelegate {
         if analysis.gap <= 2 { lastGapWasDoorDrag = false }
 
         let previousChain = lastChain
-        lastChain = (analysis.indices, analysis.span, analysis.gap)
+        let resolved = Self.resolvedChainForHide(
+            analysis: analysis,
+            previousChain: previousChain,
+            needsArrangeCheck: needsArrangeCheck
+        )
+        lastChain = resolved
         guard collapse() else {
             lastChain = previousChain
             return false
@@ -1141,6 +1211,7 @@ final class Controller: NSObject, NSApplicationDelegate {
                 To hide it, hold ⌘ and drag it one slot further left; to keep it visible, drag it right of Dew.
                 """))
             case .splitFillers:
+                guard resolved.indices.count < fillers.count else { break }
                 if analysis.chainCount == 1 ? !splitHintShownThisLaunch : !defaults.bool(forKey: "splitHintShown") {
                     defaults.set(true, forKey: "splitHintShown")
                     splitHintShownThisLaunch = true
@@ -1234,9 +1305,9 @@ final class Controller: NSObject, NSApplicationDelegate {
             ghostCatcher.park()
             return
         }
-        ghostSpan = (rect, .now + .milliseconds(700))
+        ghostSpan = (rect, .now + .milliseconds(950))
         ghostTask = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(700))
+            try? await Task.sleep(for: .milliseconds(950))
             guard let self, !Task.isCancelled else { return }
             self.ghostSpan = nil
             self.ghostCatcher.park()
@@ -1263,7 +1334,7 @@ final class Controller: NSObject, NSApplicationDelegate {
     private func placeCatcher() {
         catcherTask?.cancel()
         catcherTask = Task { [weak self] in
-            for delay in [650, 400, 700] { // 动画放完（约 0.6 秒）后对准，之后再校正两次
+            for delay in [650, 250, 500] { // 分别在 650ms（展开）、900ms（二段收起落定）与 1400ms 对准
                 try? await Task.sleep(for: .milliseconds(delay))
                 guard let self, !Task.isCancelled else { return }
                 alignCatcher()
@@ -1334,9 +1405,11 @@ final class Controller: NSObject, NSApplicationDelegate {
 
     private func alignAreaCatcher() {
         guard isHidden, barRevealed, let lastChain, let door = toggle.button?.window?.frame else { return catcher.park() }
-        // 收起动画放完之前不接点击：动画中途让透明窗口开始接点击，下一次展开会变成原地淡入
-        // （交替对照：动画中就接 10/77 次淡入，放完再接 1/66）。这 0.6 秒期间由 ghostCatcher 接管被藏图标滑过的区段。
-        if let lastApply, ContinuousClock.now - lastApply < .milliseconds(600) { return catcher.park() }
+        // 二段写入尚未开始或收起动画放完之前不接点击：动画中途让透明窗口开始接点击，下一次展开会变成原地淡入
+        // （交替对照：动画中就接 10/77 次淡入，放完再接 1/66）。这期间由 ghostCatcher 接管被藏图标滑过的区段。
+        if pendingLengths != nil || (lastApply.map { ContinuousClock.now - $0 < .milliseconds(600) } ?? false) {
+            return catcher.park()
+        }
         // 只盖住这一串补位项（它们一个挨一个，中间不会夹着别的图标），从门（或门左边紧挨着的东西）往左铺。
         // 不能直接用各项窗口的 frame：撑宽的项窗口原点不会跟着往左挪，只有宽度对（实测 x=958、宽 954，伸到了门右边）。
         // 只算系统真正摆出来的项：放不下被收起的项窗口 occlusionState 没有 .visible；超过半屏被系统忽略的项也要排除。
@@ -1401,10 +1474,18 @@ final class Controller: NSObject, NSApplicationDelegate {
         pendingLengths?.cancel()
         lastApply = .now
         let lead = lastChain?.indices.first ?? 0
-        let write = { (item: NSStatusItem, length: CGFloat) in if stateChanged || item.length != length { item.length = length } }
-        write(fillers[lead], fillerLengths[lead])
+        let write = { (item: NSStatusItem, length: CGFloat) -> Bool in
+            guard stateChanged || item.length != length else { return false }
+            item.length = length
+            return true
+        }
+        _ = write(fillers[lead], fillerLengths[lead])
         let rest = DispatchWorkItem { [weak self, fillers] in
-            for (index, length) in fillerLengths.enumerated() where index != lead { write(fillers[index], length) }
+            var wrote = false
+            for (index, length) in fillerLengths.enumerated() where index != lead {
+                if write(fillers[index], length) { wrote = true }
+            }
+            if wrote { self?.lastApply = .now }
             self?.pendingLengths = nil
         }
         if fillerLengths.allSatisfy({ $0 <= Self.restLength }) {
@@ -1483,6 +1564,20 @@ final class Controller: NSObject, NSApplicationDelegate {
     private static func menuBarHeight(on screen: NSScreen?) -> CGFloat {
         guard let screen else { return NSStatusBar.system.thickness }
         return max(NSStatusBar.system.thickness, screen.frame.maxY - screen.visibleFrame.maxY, screen.safeAreaInsets.top)
+    }
+
+    /// 判断状态栏窗口是否正落在所属屏幕可见菜单栏区域内（全屏或自动隐藏菜单栏上滑收起时，窗口会上移到屏幕顶边外）。
+    nonisolated static func isBarFrameOnScreen(doorFrame: NSRect, screenFrame: NSRect, menuBarHeight: CGFloat) -> Bool {
+        guard doorFrame.width > 0, screenFrame.width > 0 else { return false }
+        return doorFrame.maxY <= screenFrame.maxY + 1
+            && doorFrame.minY >= screenFrame.maxY - menuBarHeight - 4
+            && doorFrame.maxX > screenFrame.minX
+            && doorFrame.minX < screenFrame.maxX
+    }
+
+    private static func isDoorOnScreen(_ doorWindow: NSWindow) -> Bool {
+        guard let screen = doorWindow.screen else { return false }
+        return isBarFrameOnScreen(doorFrame: doorWindow.frame, screenFrame: screen.frame, menuBarHeight: menuBarHeight(on: screen))
     }
 
     private static func isPointerInMenuBar() -> Bool {

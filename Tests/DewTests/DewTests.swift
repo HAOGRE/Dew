@@ -359,49 +359,134 @@ struct DewTests {
         #expect(plist["CFBundleIconName"] as? String == "AppIcon")
     }
 
-    @Test("全屏与自动隐藏菜单栏防误缩测试：菜单栏收起或上滑退场途中绝不把首项减半到 5pt 诱发门旁 «")
+    @Test("全屏与自动隐藏菜单栏防误缩测试：菜单栏收起、上滑退场或达最小保护宽度时绝不把首项缩成诱发 « 的极窄条")
     func shouldShrinkLeadFillerPreventsFullscreenFalsePositive() {
-        // 1. 全屏菜单栏收起在屏幕外（门与补位项均不可见）：绝不能减半
+        // 1. 全屏菜单栏收起在屏幕外（门与补位项均不可见且门不在屏内）：绝不能减半
         #expect(Controller.shouldShrinkLeadFiller(
             isHidden: true, chainCount: 4, leadLength: 350, innerScale: 1,
-            doorVisible: false, leadVisible: false, menuBarMayHide: true, pointerInMenuBar: false
+            doorVisible: false, doorOnScreen: false, leadVisible: false,
+            menuBarMayHide: true, pointerRevealedMenuBar: false
         ) == false)
 
-        // 2. 全屏菜单栏刚离开光标正在上滑收起（补位项比门早一帧失去 .visible）：光标已不在菜单栏内，绝不能减半
+        // 2. 全屏菜单栏刚离开光标正在上滑收起（补位项比门早一帧失去 .visible）：光标未驻留展开菜单栏，绝不能减半
         #expect(Controller.shouldShrinkLeadFiller(
             isHidden: true, chainCount: 4, leadLength: 350, innerScale: 1,
-            doorVisible: true, leadVisible: false, menuBarMayHide: true, pointerInMenuBar: false
+            doorVisible: true, doorOnScreen: true, leadVisible: false,
+            menuBarMayHide: true, pointerRevealedMenuBar: false
         ) == false)
 
-        // 3. 全屏下光标正停留在顶边展开菜单栏，且超长应用菜单确实挤掉了首项：允许减半消除 «
+        // 3. 门窗口位置已滑出屏幕可见菜单栏带（如正在全屏退场动画中）：绝不能减半
         #expect(Controller.shouldShrinkLeadFiller(
             isHidden: true, chainCount: 4, leadLength: 350, innerScale: 1,
-            doorVisible: true, leadVisible: false, menuBarMayHide: true, pointerInMenuBar: true
-        ) == true)
+            doorVisible: true, doorOnScreen: false, leadVisible: false,
+            menuBarMayHide: true, pointerRevealedMenuBar: true
+        ) == false)
 
-        // 4. 普通桌面（常驻菜单栏）切到超长菜单应用挤掉首项（哪怕光标不在菜单栏）：允许减半消除 «
+        // 4. 全屏下光标已驻留展开菜单栏，且超长应用菜单确实挤掉了首项：允许减半消除 «
         #expect(Controller.shouldShrinkLeadFiller(
             isHidden: true, chainCount: 4, leadLength: 350, innerScale: 1,
-            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+            doorVisible: true, doorOnScreen: true, leadVisible: false,
+            menuBarMayHide: true, pointerRevealedMenuBar: true
         ) == true)
 
-        // 5. 边界守卫：未收起、单补位项、长度过小或缩放已触底时均不继续减半
+        // 5. 普通桌面（常驻菜单栏）切到超长菜单应用挤掉首项（哪怕光标不在菜单栏）：允许减半消除 «
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 4, leadLength: 350, innerScale: 1,
+            doorVisible: true, doorOnScreen: true, leadVisible: false,
+            menuBarMayHide: false, pointerRevealedMenuBar: false
+        ) == true)
+
+        // 6. 最小宽度与缩放下限守卫：46pt 不再减半成 23/11/5pt；1/16 下限触底不再继续缩
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 4, leadLength: 46, innerScale: 1.0 / 8,
+            doorVisible: true, doorOnScreen: true, leadVisible: false,
+            menuBarMayHide: false, pointerRevealedMenuBar: false
+        ) == false)
+        #expect(Controller.shouldShrinkLeadFiller(
+            isHidden: true, chainCount: 4, leadLength: 100, innerScale: 1.0 / 16,
+            doorVisible: true, doorOnScreen: true, leadVisible: false,
+            menuBarMayHide: false, pointerRevealedMenuBar: false
+        ) == false)
+
+        // 7. 边界守卫：未收起、单补位项、长度过小均不继续减半
         #expect(Controller.shouldShrinkLeadFiller(
             isHidden: false, chainCount: 4, leadLength: 350, innerScale: 1,
-            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+            doorVisible: true, doorOnScreen: true, leadVisible: false,
+            menuBarMayHide: false, pointerRevealedMenuBar: false
         ) == false)
         #expect(Controller.shouldShrinkLeadFiller(
             isHidden: true, chainCount: 1, leadLength: 950, innerScale: 1,
-            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+            doorVisible: true, doorOnScreen: true, leadVisible: false,
+            menuBarMayHide: false, pointerRevealedMenuBar: false
         ) == false)
         #expect(Controller.shouldShrinkLeadFiller(
             isHidden: true, chainCount: 4, leadLength: 8, innerScale: 1,
-            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+            doorVisible: true, doorOnScreen: true, leadVisible: false,
+            menuBarMayHide: false, pointerRevealedMenuBar: false
         ) == false)
-        #expect(Controller.shouldShrinkLeadFiller(
-            isHidden: true, chainCount: 4, leadLength: 20, innerScale: 1.0 / 64,
-            doorVisible: true, leadVisible: false, menuBarMayHide: false, pointerInMenuBar: false
+    }
+
+    @Test("菜单栏坐标在屏检测：正常落座返回 true，全屏/自动隐藏上滑出屏外返回 false")
+    func isBarFrameOnScreenDetectsRetractedMenuBar() {
+        let screen = NSRect(x: 0, y: 0, width: 1920, height: 1080)
+        // 正常落座在顶栏：minY = 1050, maxY = 1080
+        #expect(Controller.isBarFrameOnScreen(
+            doorFrame: NSRect(x: 1324, y: 1050, width: 24, height: 30),
+            screenFrame: screen, menuBarHeight: 30
+        ) == true)
+        // 全屏菜单栏收起在顶边外（CG y = -30 对应 Cocoa minY = 1080, maxY = 1110）
+        #expect(Controller.isBarFrameOnScreen(
+            doorFrame: NSRect(x: 1324, y: 1080, width: 24, height: 30),
+            screenFrame: screen, menuBarHeight: 30
         ) == false)
+        // 空矩形
+        #expect(Controller.isBarFrameOnScreen(
+            doorFrame: .zero, screenFrame: screen, menuBarHeight: 30
+        ) == false)
+    }
+
+    @Test("全屏切换恢复 innerScale：screen == nil 时保持自动隐藏状态，切回常驻菜单栏必触发复位")
+    func resolveAutoHiddenTransitionPreservesFullscreenAndResetsOnExit() {
+        // 1. 在全屏下缩过 innerScale，菜单栏收起后 window.screen 变 nil：绝不能误覆盖为 false
+        let retracted = Controller.resolveAutoHiddenTransition(
+            wasAutoHidden: true, screenMayHide: nil, innerScale: 0.25
+        )
+        #expect(retracted.isAutoHidden == true)
+        #expect(retracted.shouldResetScale == false)
+
+        // 2. 随后同应用退出全屏回到常驻菜单栏桌面（screenMayHide == false）：必须触发重置 innerScale
+        let restored = Controller.resolveAutoHiddenTransition(
+            wasAutoHidden: retracted.isAutoHidden, screenMayHide: false, innerScale: 0.25
+        )
+        #expect(restored.isAutoHidden == false)
+        #expect(restored.shouldResetScale == true)
+
+        // 3. 普通桌面间切换（原本就是 false）无需重复重置
+        let normal = Controller.resolveAutoHiddenTransition(
+            wasAutoHidden: false, screenMayHide: false, innerScale: 1
+        )
+        #expect(normal.isAutoHidden == false)
+        #expect(normal.shouldResetScale == false)
+    }
+
+    @Test("非用户 ⌘ 整理收起时若瞬态帧只见部分补位项，保留完好的 4 项 lastChain")
+    func resolvedChainForHidePreservesFullChainDuringTransientHide() {
+        let prev = (indices: [0, 1, 2, 3], span: CGFloat(4), gap: CGFloat(0))
+        let partialAnalysis = LayoutAnalysis(indices: [0], span: 1, gap: 0, chainCount: 1, issue: .splitFillers)
+
+        // 非 ⌘ 整理期间遇瞬态缺项：沿用完整 4 项链
+        let preserved = Controller.resolvedChainForHide(
+            analysis: partialAnalysis, previousChain: prev, needsArrangeCheck: false
+        )
+        #expect(preserved.indices == [0, 1, 2, 3])
+        #expect(preserved.span == 4)
+
+        // 用户确实做过 ⌘ 整理：必须采用新测结果，才能提示拆散并修复
+        let arranged = Controller.resolvedChainForHide(
+            analysis: partialAnalysis, previousChain: prev, needsArrangeCheck: true
+        )
+        #expect(arranged.indices == [0])
+        #expect(arranged.span == 1)
     }
 
     @Test("补位项必须保持零内容（image == nil 且 title 为空），绝不触发 macOS 27 MenuBarAgent 的 « 溢出按钮")
